@@ -9,6 +9,9 @@ function analyzeChart(now) {
   if (tfSec <= 86400) for (const tl of [r.trendSup, r.trendRes]) if (tl && !tl.broken) cands.push({ p: tl.at(now), kind: "장기 추세선" });
   if (fibUseful) cands.push({ p: fib.g50, kind: "피보나치" }, { p: fib.g618, kind: "피보나치" });
   for (const lv of local) if (lv.touches >= 2) cands.push({ p: lv.p, kind: "지지·저항" });
+  // 후보 구간에는 화면과 무관하게 최근 200봉 매물대의 POC를 쓴다(확대·이동해도 판단이 바뀌지 않게).
+  const vp = volumeProfile(cb.slice(-200));
+  if (vp) cands.push({ p: vp.poc, kind: "매물대" });
   const dir = tfSec <= 86400 && r.dailySide ? r.dailySide : tfSec <= 14400 ? r.ichiSide : 0;
   const zone = dir && a ? pickZone(cands, px, a, dir === -1) : null;
   // 단기 추세선: 현재 차트 주기의 좌우 5봉 피벗으로 같은 규칙(낮아지는 고점·높아지는 저점, 종가 이탈)을 쓴다.
@@ -49,6 +52,67 @@ const macdHist = chart.addHistogramSeries({ priceScaleId: "macd", lastValueVisib
 const macdSeries = [["#8caeff", 2], ["#ffb86c", 1]].map(([color, lineWidth]) => chart.addLineSeries({ ...subLine, priceScaleId: "macd", color, lineWidth }));
 const vwapSeries = chart.addLineSeries({ ...lineOpts, color: "#38bdf8", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.LargeDashed });
 const trendSeries = [];
+// 매물대 그리기: 캔들 시리즈에 붙인 프리미티브가 가격 좌표로 오른쪽부터 가로 막대를 그린다(캔들 뒤쪽).
+class VolumeProfilePrimitive {
+  constructor() {
+    this.data = null; this.series = null; this.request = null;
+    this.view = { zOrder: () => "bottom", renderer: () => ({ draw: target => this.draw(target) }) };
+  }
+  attached({ series, requestUpdate }) { this.series = series; this.request = requestUpdate; }
+  detached() { this.series = null; this.request = null; }
+  paneViews() { return [this.view]; }
+  updateAllViews() {}
+  set(data) { this.data = data; this.request?.(); }
+  draw(target) {
+    const d = this.data, s = this.series;
+    if (!d || !s) return;
+    target.useBitmapCoordinateSpace(({ context: ctx, bitmapSize, horizontalPixelRatio: hr, verticalPixelRatio: vr }) => {
+      const width = bitmapSize.width, maxW = width * 0.26;
+      for (const row of d.rows) {
+        const y1 = s.priceToCoordinate(row.hi), y2 = s.priceToCoordinate(row.lo);
+        if (y1 == null || y2 == null || !row.v) continue;
+        const top = Math.round(Math.min(y1, y2) * vr), h = Math.max(1, Math.round(Math.abs(y2 - y1) * vr) - Math.round(vr));
+        const w = Math.max(1, Math.round(row.v / d.max * maxW));
+        ctx.fillStyle = row.isPoc ? "rgba(246,206,126,.55)" : row.inVa ? "rgba(140,174,255,.30)" : "rgba(140,174,255,.13)";
+        ctx.fillRect(width - w, top, w, h);
+      }
+      const line = (p, color, dash, label) => {
+        const y = s.priceToCoordinate(p); if (y == null) return;
+        const yy = Math.round(y * vr) + 0.5;
+        ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = Math.max(1, Math.round(hr)); ctx.setLineDash(dash.map(x => x * hr));
+        ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(width, yy); ctx.stroke(); ctx.restore();
+        ctx.fillStyle = color; ctx.font = `${Math.round(11 * vr)}px system-ui, sans-serif`; ctx.textAlign = "right";
+        ctx.fillText(label, width - maxW - 6 * hr, yy - 4 * vr);
+      };
+      line(d.poc, "rgba(246,206,126,.85)", [6, 4], "POC");
+      line(d.vah, "rgba(140,174,255,.6)", [2, 4], "VAH");
+      line(d.val, "rgba(140,174,255,.6)", [2, 4], "VAL");
+    });
+  }
+}
+const profilePrimitive = new VolumeProfilePrimitive();
+candles.attachPrimitive(profilePrimitive);
+let profileFrame = null;
+function scheduleProfile() { if (profileFrame == null) profileFrame = requestAnimationFrame(updateProfile); }
+// 화면에 보이는 봉으로 다시 계산한다. 보이는 봉이 너무 적으면 최근 200봉을 쓴다.
+function updateProfile() {
+  profileFrame = null;
+  if (!state.ready || !bars.length || !state.layers.vprofile) { profilePrimitive.set(null); state.profile = null; renderProfileInfo(); return; }
+  const range = chart.timeScale().getVisibleRange();
+  const visible = range ? bars.filter(b => { const t = sec(b.t); return t >= range.from && t <= range.to; }) : [];
+  state.profile = volumeProfile(visible.length >= 10 ? visible : bars.slice(-200));
+  profilePrimitive.set(state.profile);
+  renderProfileInfo();
+}
+function renderProfileInfo() {
+  const box = $("vpInfo"); if (!box) return;
+  const vp = state.profile, px = bars.at(-1)?.c;
+  if (!state.layers.vprofile) { box.textContent = "레이어 꺼짐"; return; }
+  if (!vp || px == null) { box.textContent = "계산할 거래량 부족"; return; }
+  const where = px > vp.vah ? "가치 영역 위" : px < vp.val ? "가치 영역 아래" : "가치 영역 안";
+  box.innerHTML = `POC ${price(vp.poc)} (${sgn(pct(vp.poc, px))}%)<br>가치 영역 ${price(vp.val)}–${price(vp.vah)} · ${where}`;
+}
+chart.timeScale().subscribeVisibleLogicalRangeChange(scheduleProfile);
 let rsiGuides = [];
 // 하단 보조 지표는 거래량 위에 20%씩 쌓고, 그만큼 캔들 영역을 줄인다.
 function applySubPanes(names) {
@@ -229,10 +293,11 @@ function render() {
   const z = local.zone;
   if (L.zone && z) {
     const c = z.below ? "rgba(20,184,166,.9)" : "rgba(239,68,68,.9)";
-    addLine(z.p + z.half, c, z.below ? `반등 후보 ${z.ev}/4` : `반락 후보 ${z.ev}/4`, LightweightCharts.LineStyle.LargeDashed, 2);
+    addLine(z.p + z.half, c, z.below ? `반등 후보 ${z.ev}/5` : `반락 후보 ${z.ev}/5`, LightweightCharts.LineStyle.LargeDashed, 2);
     addLine(z.p - z.half, c, "", LightweightCharts.LineStyle.LargeDashed, 2);
   }
   renderPanel(near);
+  scheduleProfile();
   updateSummary();
   renderLegend(null);
   scheduleAxisCaptions();

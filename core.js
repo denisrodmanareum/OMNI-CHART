@@ -414,7 +414,36 @@ function contiguousTail(bars,step){
   let start=bars.length-1;while(start>0&&bars[start].t-bars[start-1].t===step)start--;
   return bars.slice(start);
 }
-const api={wilderAtr,ema,stopPct,dailySignals,ichiSignals,combine,runPlan,squeeze,longTrend,weekly,levelsOf,nearest,runLength,analyze,localLevels,fibAnchors,pickZone,eventBar,candleRange,candleTimeRange,tickPrecision,roundToTick,formatPrice,mergeRefreshBars,groupAxisLevels,contiguousTail,rsi,bollinger,macd,vwap,shockEvents,liveShock,SHOCK};
+// 매물대(볼륨 프로파일): 각 봉의 거래량을 그 봉의 고가~저가에 고르게 나눠 가격 구간에 쌓는다.
+// 체결 내역이 아닌 캔들 기반 추정치다. POC = 거래량 최대 구간, 가치 영역 = POC에서 큰 쪽으로 넓혀 share만큼 담은 범위.
+function volumeProfile(bars, rows = 48, share = 0.7) {
+  const valid = bars.filter(b => b.v > 0 && b.h >= b.l && Number.isFinite(b.h) && Number.isFinite(b.l));
+  if (valid.length < 2) return null;
+  let lo = Infinity, hi = -Infinity;
+  for (const b of valid) { lo = Math.min(lo, b.l); hi = Math.max(hi, b.h); }
+  if (!(hi > lo)) return null;
+  const step = (hi - lo) / rows, vol = new Array(rows).fill(0);
+  const at = p => Math.min(rows - 1, Math.max(0, Math.floor((p - lo) / step)));
+  for (const b of valid) {
+    if (b.h === b.l) { vol[at(b.c)] += b.v; continue; }
+    for (let i = at(b.l); i <= at(b.h); i++) {
+      const overlap = Math.min(b.h, lo + (i + 1) * step) - Math.max(b.l, lo + i * step);
+      if (overlap > 0) vol[i] += b.v * overlap / (b.h - b.l);
+    }
+  }
+  const total = vol.reduce((a, v) => a + v, 0);
+  let poc = 0; for (let i = 1; i < rows; i++) if (vol[i] > vol[poc]) poc = i;
+  let low = poc, high = poc, acc = vol[poc];
+  while (acc < total * share && (low > 0 || high < rows - 1)) {
+    const down = low > 0 ? vol[low - 1] : -1, up = high < rows - 1 ? vol[high + 1] : -1;
+    if (up >= down) acc += vol[++high]; else acc += vol[--low];
+  }
+  return {
+    rows: vol.map((v, i) => ({ lo: lo + i * step, hi: lo + (i + 1) * step, v, inVa: i >= low && i <= high, isPoc: i === poc })),
+    poc: lo + (poc + 0.5) * step, vah: lo + (high + 1) * step, val: lo + low * step, total, max: vol[poc], bars: valid.length,
+  };
+}
+const api={wilderAtr,ema,stopPct,dailySignals,ichiSignals,combine,runPlan,squeeze,longTrend,weekly,levelsOf,nearest,runLength,analyze,localLevels,fibAnchors,pickZone,eventBar,candleRange,candleTimeRange,tickPrecision,roundToTick,formatPrice,mergeRefreshBars,groupAxisLevels,contiguousTail,rsi,bollinger,macd,vwap,shockEvents,liveShock,SHOCK,volumeProfile};
 if(typeof module!=="undefined" && module.exports) module.exports=api;
 else root.AngelCore=api;
 })(typeof globalThis!=="undefined" ? globalThis : this);
