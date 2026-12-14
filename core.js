@@ -1,7 +1,7 @@
 /* AngelAreum analysis: closed-bar rules retained from omni_long_short.pine. */
 (function(root) {
 "use strict";
-const H=3600e3, H4=4*H, DAY=24*H, HOLD=72*H, MAX_STOP=10;
+const H=3600e3, H4=4*H, DAY=24*H, MAX_VOLATILITY=10;
 function wilderAtr(b, n) {
   const out = new Array(b.length).fill(null);
   const tr = i => Math.max(b[i].h - b[i].l, Math.abs(b[i].h - b[i - 1].c), Math.abs(b[i].l - b[i - 1].c));
@@ -22,7 +22,7 @@ function ema(b, n) {
     return v;
   });
 }
-const stopPct = (atr, close) => Math.max(0.7, 2 * atr / close * 100);
+const volatilityPct = (atr, close) => 200 * atr / close;
 
 function dailySignals(d) {
   const atr = wilderAtr(d, 14), out = [], sides = [];
@@ -36,12 +36,12 @@ function dailySignals(d) {
     }
     sides.push(s);
     if (s && prev !== null && s !== prev && atr[i]) {
-      const stop = stopPct(atr[i], d[i].c);
-      if (stop <= MAX_STOP) out.push({ t: d[i].t + DAY, dir: s, stop, mod: "일봉" });
+      const volatility = volatilityPct(atr[i], d[i].c);
+      if (volatility <= MAX_VOLATILITY) out.push({ t: d[i].t + DAY, dir: s, mod: "일봉" });
     }
     if (i >= 30) prev = s;
   }
-  return { out, sides, stopNow: atr.at(-1) ? stopPct(atr.at(-1), d.at(-1).c) : null };
+  return { out, sides };
 }
 
 function ichiSignals(h4) {
@@ -52,12 +52,12 @@ function ichiSignals(h4) {
     const tk = mid(i, 9), kj = mid(i, 26);
     side = tk > kj ? 1 : tk < kj ? -1 : 0;
     if (side && prev !== null && side !== prev && atr[i]) {
-      const stop = stopPct(atr[i], h4[i].c);
-      if (stop <= MAX_STOP) out.push({ t: h4[i].t + H4, dir: side, stop, mod: "4H" });
+      const volatility = volatilityPct(atr[i], h4[i].c);
+      if (volatility <= MAX_VOLATILITY) out.push({ t: h4[i].t + H4, dir: side, mod: "4H" });
     }
     prev = side;
   }
-  return { out, side, stopNow: atr.at(-1) ? stopPct(atr.at(-1), h4.at(-1).c) : null };
+  return { out, side };
 }
 
 // 같은 시각에 일봉과 4H가 반대면 둘 다 버린다(WAIT).
@@ -70,30 +70,6 @@ function combine(daily, ichi) {
     out.push(...group);
   }
   return out.sort((a, b) => a.t - b.t);
-}
-
-// 계획 결과: 시가에 만료·교체, 봉 마감에 손절 우선 판정. 손절 -1R, 익절 +2R, 만료·교체는 그 시가 기준 R.
-function runPlan(sig, h4, nextT, now) {
-  if (!h4.length || sig.t < h4[0].t) return { ...sig, state: "범위 밖" };
-  let k = h4.findIndex(b => b.t === sig.t);
-  if (k < 0) return { ...sig, state: sig.t > h4.at(-1).t ? "대기" : "범위 밖" };
-  const ref = h4[k].o, sl = ref * (1 - sig.dir * sig.stop / 100), tp = ref * (1 + sig.dir * 2 * sig.stop / 100);
-  const risk = Math.abs(ref - sl);
-  const plan = { ...sig, ref, sl, tp };
-  let previousT = null;
-  for (; k < h4.length; k++) {
-    const b = h4[k];
-    if (previousT != null && b.t !== previousT + H4) return { ...sig, state: "범위 밖" };
-    previousT = b.t;
-    if (b.t >= nextT) return { ...plan, state: "교체", end: b.t, r: sig.dir * (b.o - ref) / risk };
-    if (b.t - sig.t >= HOLD) return { ...plan, state: "만료", end: b.t, r: sig.dir * (b.o - ref) / risk };
-    if (b.ct >= now) break;
-    const hitSl = sig.dir === 1 ? b.l <= sl : b.h >= sl;
-    const hitTp = sig.dir === 1 ? b.h >= tp : b.l <= tp;
-    if (hitSl) return { ...plan, state: "손절", end: b.t, r: -1 };
-    if (hitTp) return { ...plan, state: "익절", end: b.t, r: 2 };
-  }
-  return now - sig.t >= HOLD ? { ...sig, state: "범위 밖" } : { ...plan, state: "진행" };
 }
 
 function squeeze(h4) {
@@ -183,21 +159,72 @@ function runLength(sides) {
   return { cur, n, total: past.length, longer: past.filter(x => x >= n).length };
 }
 
+// A new signal is valid only at the latest closed 4h boundary.
+function directionSignal(daily, four, signals, asOf, fresh) {
+  if (!fresh) return {dir:0, reason:'최근 마감 데이터 확인 중'};
+  if (!daily || !four) return {dir:0, reason:'일봉 또는 4H 중립 · 양쪽 방향 일치 대기'};
+  if (daily !== four) return {dir:0, reason:'일봉·4H 충돌 · 방향 일치 대기'};
+  const trigger = signals.filter(s => s.t === asOf && s.dir === four);
+  if (!trigger.length) return {dir:0, reason:(four>0?'상승':'하락')+' 추세 유지 · 새 전환 신호 없음'};
+  return {dir:four, reason:trigger.map(s=>s.mod).join(' + ')+' 전환 · 일봉과 4H 방향 일치'};
+}
+
+// Compare first touches of a rolling 12-bar extreme. Use only completed,
+// non-overlapping six-bar outcomes strictly before the current setup.
+function reversalRadar(b) {
+  const n=b.length, last=n-1, horizon=6, atr=wilderAtr(b,14);
+  function setup(i) {
+    if (i<15 || !(atr[i]>0)) return 0;
+    const x=b[i], prior=b.slice(i-12,i);
+    const move=(x.c-b[i-3].c)/atr[i];
+    if(move<=-1 && x.l<=Math.min(...prior.map(y=>y.l))) return 1;
+    if(move>=1 && x.h>=Math.max(...prior.map(y=>y.h))) return -1;
+    return 0;
+  }
+  // One setup per directional run, anchored to the initial close.
+  const first=i=>{const d=setup(i);return d && d!==setup(i-1)?d:0;};
+  for(let i=last;i>=Math.max(15,n-horizon);i--){
+    const dir=first(i);
+    if(!dir) continue;
+    const level=b[i].c+dir*atr[i]*0.75;
+    const base={dir,level,origin:b[i].c,start:b[i].t+H4};
+    const hit=b.slice(i+1).find(x=>dir*(x.c-level)>=0);
+    if(hit) return {...base,confirmed:hit.t+H4};
+    const delays=[], age=last-i;
+    let count=0;
+    for(let j=15;j+horizon<i;j++){
+      if(first(j)!==dir) continue;
+      const k=b.slice(j+1,j+1+horizon).findIndex(x=>dir*(x.c-b[j].c)>=0.75*atr[j]);
+      if(k>=age || k<0){
+        count++;
+        if(k>=0) delays.push(k+1);
+      }
+      j+=horizon;
+    }
+    delays.sort((a,b)=>a-b);
+    const quantile=q=>base.start+delays[Math.floor((delays.length-1)*q)]*H4;
+    const window=count>=20 && delays.length>=10 ? [quantile(.25),quantile(.75)] : null;
+    return {...base,count,hits:delays.length,window,until:base.start+horizon*H4};
+  }
+  return null;
+}
+
 function analyze(h4all, d1all, now) {
   const h4 = h4all.filter(b => b.ct < now), d1 = d1all.filter(b => b.ct < now);
   const ds = dailySignals(d1), is = ichiSignals(h4);
   const signals = combine(ds.out, is.out);
-  const plans = signals.map((s, i) => {
-    const next = signals.slice(i + 1).find(x => x.mod === s.mod);
-    return runPlan(s, h4all, next ? next.t : Infinity, now);
-  });
-  const last = mod => [...plans].reverse().find(p => p.mod === mod) || null;
+  const radar = reversalRadar(contiguousTail(h4,H4));
+  const asOf = h4.at(-1)?.t + H4;
+  const dailySide = ds.sides.at(-1) || 0;
+  const fresh = asOf === Math.floor(now/H4)*H4 &&
+    d1.at(-1)?.t + DAY === Math.floor(now/DAY)*DAY;
+  const decision = directionSignal(dailySide, is.side, signals, asOf, fresh);
   const lv = [...levelsOf(d1, "1D"), ...levelsOf(weekly(d1).filter(w => w.ct < now), "1W")];
   return {
-    plans, dailyPlan: last("일봉"), ichiPlan: last("4H"), sq: squeeze(h4),
+    signals, radar: fresh ? radar : null, fresh, asOf, decision, sq: squeeze(h4),
     trendSup: longTrend(d1, 20, false), trendRes: longTrend(d1, 20, true),
     levels: lv, dailySide: ds.sides.at(-1) || 0, ichiSide: is.side, run: runLength(ds.sides),
-    stopDaily: ds.stopNow, stopIchi: is.stopNow,
+
   };
 }
 
@@ -443,7 +470,7 @@ function volumeProfile(bars, rows = 48, share = 0.7) {
     poc: lo + (poc + 0.5) * step, vah: lo + (high + 1) * step, val: lo + low * step, total, max: vol[poc], bars: valid.length,
   };
 }
-const api={wilderAtr,ema,stopPct,dailySignals,ichiSignals,combine,runPlan,squeeze,longTrend,weekly,levelsOf,nearest,runLength,analyze,localLevels,fibAnchors,pickZone,eventBar,candleRange,candleTimeRange,tickPrecision,roundToTick,formatPrice,mergeRefreshBars,groupAxisLevels,contiguousTail,rsi,bollinger,macd,vwap,shockEvents,liveShock,SHOCK,volumeProfile};
+const api={reversalRadar,directionSignal,wilderAtr,ema,volatilityPct,dailySignals,ichiSignals,combine,squeeze,longTrend,weekly,levelsOf,nearest,runLength,analyze,localLevels,fibAnchors,pickZone,eventBar,candleRange,candleTimeRange,tickPrecision,roundToTick,formatPrice,mergeRefreshBars,groupAxisLevels,contiguousTail,rsi,bollinger,macd,vwap,shockEvents,liveShock,SHOCK,volumeProfile};
 if(typeof module!=="undefined" && module.exports) module.exports=api;
 else root.AngelCore=api;
 })(typeof globalThis!=="undefined" ? globalThis : this);

@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {weekly,eventBar,candleRange,candleTimeRange,analyze,runPlan,combine}=require('../core.js');
+const {weekly,eventBar,candleRange,candleTimeRange,analyze,combine}=require('../core.js');
 const {MarketClient,Selection}=require('../market.js');
 const DAY=86400000,H4=14400000;
 const bar=(t=0,extra={})=>({t,o:100,h:105,l:95,c:101,v:10,ct:t+DAY-1,...extra});
@@ -37,12 +37,11 @@ test('unclosed daily/4H candles cannot create confirmed direction changes',()=>{
   const before=analyze(h4,d1,now);
   const after=analyze([...h4,bar(now,{ct:now+H4-1,c:1,h:999,l:.5})],[...d1,bar(now,{ct:now+DAY-1,c:1,h:999,l:.5})],now);
   assert.equal(before.dailySide,after.dailySide);assert.equal(before.ichiSide,after.ichiSide);
-  assert.deepEqual(before.plans,after.plans);
+  assert.deepEqual(before.signals,after.signals);
+  assert.deepEqual(before.radar,after.radar);
 });
-test('same-bar stop/target tie remains conservative and conflicting simultaneous signals remain WAIT',()=>{
-  const signal={t:0,dir:1,stop:5,mod:'4H'};
-  const plan=runPlan(signal,[bar(0,{h:120,l:90,ct:H4-1})],Infinity,H4+1);
-  assert.equal(plan.state,'손절');assert.equal(plan.r,-1);
+test('conflicting simultaneous signals remain WAIT',()=>{
+  const signal={t:0,dir:1,mod:'4H'};
   assert.deepEqual(combine([signal],[{...signal,dir:-1,mod:'일봉'}]),[]);
 });
 test('out-of-order REST success is discarded even if old fetch ignores abort',async()=>{

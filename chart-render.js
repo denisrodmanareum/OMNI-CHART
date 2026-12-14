@@ -179,7 +179,7 @@ function render() {
   const r = result, L = state.layers, tfSec = TF_SEC[state.tf];
   const show4h = tfSec <= 14400, showDaily = tfSec <= 86400;
   const markers = [];
-  if (L.signals) for (const p of r.plans) {
+  if (L.signals) for (const p of r.signals) {
     if ((p.mod === "4H" && !show4h) || (p.mod === "일봉" && !showDaily)) continue;
     const time = barAt(p.t); if (time == null) continue;
     const strong = p.mod === "일봉";
@@ -210,10 +210,9 @@ function render() {
   priceLines = [];
   const addLine = (price, color, title, style = LightweightCharts.LineStyle.Solid, width = 1, axisLabelVisible=true) =>
     priceLines.push(candles.createPriceLine({ price, color, title, lineStyle: style, lineWidth: width, axisLabelVisible }));
-  if (L.plans) for (const p of [r.dailyPlan, r.ichiPlan]) {
-    if (!p || p.state !== "진행" || (p.mod === "4H" && !show4h) || (p.mod === "일봉" && !showDaily)) continue;
-    addLine(p.sl, p.mod === "일봉" ? "#ef4444" : "#f97316", `${p.mod} 손절`, LightweightCharts.LineStyle.Solid, p.mod === "일봉" ? 2 : 1);
-    addLine(p.tp, p.mod === "일봉" ? "#22c55e" : "#84cc16", `${p.mod} 익절`, LightweightCharts.LineStyle.Solid, p.mod === "일봉" ? 2 : 1);
+  if (L.radar && r.radar && !r.radar.confirmed && r.asOf===Math.floor(Date.now()/H4)*H4) {
+    const up=r.radar.dir===1;
+    addLine(r.radar.level,up?'#2dd4bf':'#fb7185',up?'4H 반등 확인':'4H 반락 확인',LightweightCharts.LineStyle.Dashed);
   }
   const px = bars.at(-1).c, near = nearest(r.levels, px), lastT = bars.at(-1).t;
   if (L.levels) {

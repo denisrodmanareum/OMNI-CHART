@@ -27,7 +27,7 @@ function syncControls() {
   for(const b of $('tf').querySelectorAll('button')) {const active=b.dataset.tf===state.tf;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));}
   for(const b of $('layers').querySelectorAll('input')) b.checked=!!state.layers[b.dataset.layer];
   const matchPreset=preset=>Object.keys(LAYER_DEFAULT).every(k=>!!state.layers[k]===preset.includes(k));
-  const presetKeys={focus:['signals','plans','levels','zone','volume','mine','shock'],structure:['signals','plans','trend','shortTrend','levels','sr','fib','zone','volume','mine','shock','vprofile'],pro:Object.keys(LAYER_DEFAULT)};
+  const presetKeys={focus:['signals','radar','levels','zone','volume','mine','shock'],structure:['signals','radar','trend','shortTrend','levels','sr','fib','zone','volume','mine','shock','vprofile'],pro:Object.keys(LAYER_DEFAULT)};
   for(const b of $('presets').querySelectorAll('button')) b.setAttribute('aria-pressed',String(matchPreset(presetKeys[b.dataset.preset])));
   for(const id of ['drawLine','drawTrend','drawAlert','deleteLine']) $(id).disabled=!state.ready;
   $('autoScale').setAttribute('aria-pressed',String(state.auto));
@@ -36,21 +36,16 @@ function syncControls() {
 }
 function updateSummary() {
   if(!state.ready || !result) return;
-  const active=[result.dailyPlan,result.ichiPlan].filter(p=>p?.state==='진행');
-  const conflict=result.dailySide && result.ichiSide && result.dailySide!==result.ichiSide;
-  const activeSides=new Set(active.map(p=>p.dir));
-  const unsafe=conflict || activeSides.size>1;
-  const stale=Date.now()-state.lastTick>30000;
-  const px=bars.at(-1).c;
-  const stopHit=active.some(p=>p.dir===1?px<=p.sl:px>=p.sl), targetHit=active.some(p=>p.dir===1?px>=p.tp:px<=p.tp);
-  const touched=stopHit?'손절 도달 · 마감 확인':targetHit?'목표 도달 · 마감 확인':'';
-  const label=stale?'시세 확인':state.analysisStale?'분석 확인':!active.length || unsafe?'WAIT':touched||(active[0].dir===1?'LONG 관찰':'SHORT 관찰');
-  $('decisionState').textContent=label;
-  $('decisionState').style.color=stale||state.analysisStale||label==='WAIT'||touched?'var(--gold)':active[0].dir===1?'var(--long)':'var(--short)';
-  $('decisionReason').textContent=stale?'가격 수신 지연 · 마지막 가격으로 판단하지 마세요':state.analysisStale?'분석 갱신 지연 · 마지막 확정 결과 유지 · 재시도 중':unsafe?'일봉과 4H 방향 충돌 · 신규 진입 대기':touched?'가격이 계획선에 닿음 · 결과는 4H 마감 기준으로 확정 · 신규 진입 판단 금지':!active.length?'진행 중 계획 없음 · 다음 확정 신호를 기다리는 구간':'마감 확정 계획 추적 중 · 현재 가격의 신규 진입 신호가 아닙니다';
-  const stopText=value=>value==null?'—':`${value.toFixed(1)}%${value>MAX_STOP?' (10% 상한 초과 · 신호 제외)':''}`;
-  const shockNote=shockBanner();
-  $('decisionRisk').textContent=(shockNote?shockNote+' · ':'')+(active.length?active.map(p=>`${p.mod} 손절 ${price(p.sl)} · 현재가 대비 ${sgn(pct(p.sl,bars.at(-1).c))}%`).join(' / '):`다음 신호 손절폭 참고 · 일봉 ${stopText(result.stopDaily)} / 4H ${stopText(result.stopIchi)}`);
+  const delayed=!result.fresh || Date.now()-state.lastTick>30000 || state.analysisStale ||
+    result.asOf!==Math.floor(Date.now()/H4)*H4 || !navigator.onLine;
+  const {dir,reason}=result.decision;
+  const status=delayed?'WAIT':dir===1?'LONG':dir===-1?'SHORT':'WAIT';
+  $('decisionState').textContent=status;
+  $('decisionState').style.color=status==='WAIT'?'var(--gold)':dir===1?'var(--long)':'var(--short)';
+  $('decisionReason').textContent=delayed?'시세·마감 데이터 갱신 대기':reason;
+  $('decisionRisk').textContent=delayed?'이전 분석 참고 중':shockBanner() || '마감 기준 · '+fullKst(result.asOf)+' KST';
+  if($('turnBody')) $('turnBody').hidden=delayed;
+  if($('turnDelay')) $('turnDelay').hidden=!delayed;
 }
 // ---------- 급변동 ----------
 const SHOCK_NAME={drop:'급락',surge:'급등',rebound:'반등',pullback:'반락'};
@@ -100,13 +95,20 @@ function notifyShockEvents(){
   const fresh=events.filter(e=>e.t>seen&&Date.now()-e.t<2*step);
   if(fresh.length)notify(`AngelAreum 급변동 확정 ${fresh.length}건`,fresh.map(e=>`${state.sym} ${state.tf} ${SHOCK_NAME[e.type]} ${e.mag.toFixed(1)} ATR (${sgn(e.pct)}%)`).join(' / ')+' · 마감 봉 기준 · 자동 주문 없음');
 }
-function planHtml(p,px,now) {
-  if(!p) return '<span class="muted">신호 없음 · WAIT</span>';
-  if(p.state!=='진행') return `<span class="muted">${p.state} · WAIT</span>`;
-  const stopCrossed=p.dir===1?px<=p.sl:px>=p.sl;
-  const targetCrossed=p.dir===1?px>=p.tp:px<=p.tp;
-  return `${side(p.dir)} <span class="muted">${Math.floor((now-p.t)/H)}/72h</span><br><span class="risk">손절 ${price(p.sl)} (${sgn(pct(p.sl,px))}%)</span><br><span class="muted">기준 ${price(p.ref)} · 현재 ${sgn(p.dir*(px-p.ref)/Math.abs(p.ref-p.sl))}R</span><br><span class="reward">목표 ${price(p.tp)} (${sgn(pct(p.tp,px))}%)</span>${stopCrossed||targetCrossed?'<br><span class="warn">가격 도달 · 4H 마감 결과 확인 전</span>':''}`;
+function radarHtml(r) {
+  const x=r.radar;
+  if(!x) return '<p class="note">후보 대기 · 3봉 동안 1 ATR 이상 이동하고 직전 12봉 저점 또는 고점에 닿으면 추적합니다.</p>';
+  const name=x.dir>0?'반등':'반락';
+  const row=(label,value)=>`<div class="row"><span>${label}</span><strong>${value}</strong></div>`;
+  const title=`<span class="${x.dir>0?'L':'S'}">${name} ${x.confirmed?'확인':'후보'}</span>`;
+  const header=row(title,fullKst(x.start)+' 발생')+row('발생 종가',price(x.origin))+row('4H 마감 확인선',price(x.level)+(x.dir>0?' 이상':' 이하'));
+  if(x.confirmed) return header+row('조건 충족',fullKst(x.confirmed)+' KST');
+  const when=x.window ? [...new Set(x.window.map(t=>fullKst(t).slice(5)))].join(' ~ ') : '표본 부족 · 추정 보류';
+  return header+row('예상 시점 · KST',when)+row('유사 사례 중 충족',x.hits+' / '+x.count+'건')+
+    row('관찰 종료',fullKst(x.until)+' KST')+
+    '<p class="note">발생 종가에서 0.75 ATR 되돌린 첫 마감을 6봉 동안 추적합니다. 같은 시간까지 미충족인 과거 사례 중 이후 충족한 사례의 중앙 50% 시간대입니다. 최소 20건 중 10건 충족 시 표시하며 방향 신호와 별개입니다.</p>';
 }
+
 function renderPanel(near) {
   const panelScroll=$('panel').scrollTop,enteredPrice=$('lineIn')?.value;
   const historyOpen=$('historyDetails')?.open;
@@ -115,17 +117,17 @@ function renderPanel(near) {
   const runTxt=!run.cur?'일봉 방향 없음':`${run.cur===1?'상승':'하락'} ${run.n}일째 · `+(run.total<10?`표본 ${run.total}회 · 부족`:run.longer===0?`조회 표본 ${run.total}회 중 최장`:`조회 ${run.total}회 중 ${(run.longer/run.total*100).toFixed(1)}%가 이 이상`);
   const tl=(t,name,barMs=DAY)=>!t?'<span class="muted">확정 피벗 대기</span>':t.broken?`<span class="muted">${name} 이탈 · ${kst(t.breakT+barMs)}</span>`:`${price(t.at(now))} <span data-distance="${t.at(now)}">(${sgn(pct(t.at(now),px))}%)</span>`;
   const level=l=>l?`${l.label} ${price(l.p)} <span data-distance="${l.p}">(${sgn(pct(l.p,px))}%)</span>`:'확인된 레벨 없음';
-  const history=[...r.plans].reverse().filter(p=>p.ref!=null||p.state==='범위 밖').slice(0,12);
-  const stats=mod=>{const a=r.plans.filter(p=>p.mod===mod&&Number.isFinite(p.r)&&p.state!=='범위 밖').slice(-30);return `<div class="row"><span>${mod} 최근 ${a.length}건</span><span>${sgn(a.reduce((s,p)=>s+p.r,0))}R · 수익 ${a.filter(p=>p.r>0).length}건</span></div>`;};
+  const history=[...r.signals].reverse().slice(0,12);
   const panelHtml=`
     <section class="card quote-card"><h3><span>${escapeHtml(state.data.symbol)}</span><span class="badge">USDT PERPETUAL</span></h3><div id="livePrice" class="big">${price(px)}</div><div class="quote-meta"><span id="quoteChange" class="muted">24h 조회 중</span><span class="badge">${state.tf.toUpperCase()} CHART</span></div><div class="note">마지막 체결가 · <span id="priceAt">${clock(state.lastTick)}</span> KST</div></section>
+    <section class="card"><h3>반등·반락 예상 <span class="eyebrow">4H · KST</span></h3><div id="turnBody">${radarHtml(r)}</div><div id="turnDelay" hidden>최신 데이터 대기</div></section>
+    <section class="card"><h3>방향 분석 <button id="refreshAnalysis" class="pick" aria-label="분석 새로고침">새로고침</button></h3><div class="row"><span>일봉 / 4H 방향</span><span>${side(r.dailySide)} / ${side(r.ichiSide)}</span></div><div class="row"><span>일봉 추세 지속</span><span>${runTxt}</span></div><div class="row"><span>다음 4H 판단</span><span id="cd4">${countdown(H4)}</span></div><div class="row"><span>다음 일봉 판단</span><span id="cd1">${countdown(DAY)}</span></div><p class="note" id="analysisAt">분석 ${fullKst(state.data.receivedAt)} KST</p><p class="note">일봉은 7·30일 모멘텀, 4H는 전환선·기준선 기준입니다. 상단 신호는 최근 4H 마감에서 새 전환과 두 방향 일치가 모두 필요합니다. 차트 화살표는 주기별 전환입니다. 2 ATR이 종가의 10% 초과 시 해당 전환은 제외합니다.</p></section>
     <section class="card"><h3>선물 시장 <span class="eyebrow">DERIVATIVES</span></h3><div id="futuresContent" aria-busy="true" class="muted">마크가격 · 펀딩 · OI 조회 중…</div></section>
-    <section class="card"><h3>방향과 계획 <button id="refreshAnalysis" class="pick" aria-label="분석 새로고침">새로고침</button></h3><div class="row"><span>일봉 / 4H 방향</span><span>${side(r.dailySide)} / ${side(r.ichiSide)}</span></div><div class="row"><span>일봉 추세 지속</span><span>${runTxt}</span></div><div class="row"><span>일봉 계획</span><span id="dailyPlan">${planHtml(r.dailyPlan,px,now)}</span></div><div class="row"><span>4H 계획</span><span id="ichiPlan">${planHtml(r.ichiPlan,px,now)}</span></div><div class="row"><span>다음 4H 판단</span><span id="cd4">${countdown(H4)}</span></div><div class="row"><span>다음 일봉 판단</span><span id="cd1">${countdown(DAY)}</span></div><p class="note" id="analysisAt">분석 ${fullKst(state.data.receivedAt)} KST${state.analysisStale?' · 갱신 지연':''}</p><p class="note section-note">차트 ${state.tf} / 신호 분석 일봉·4H 고정. 신호는 마감 확정, 현재가·거리만 실시간 참고. 손절·목표 도달 결과는 4H 마감에 확정합니다. 가격은 호가 단위 표기, R은 원래 분석값 기준입니다.</p></section>
     ${shockCardHtml(px)}
     <section class="card"><h3>가격 구조 <span class="eyebrow">CONFLUENCE</span></h3><div class="row"><span>가까운 저항</span><span>${level(near.res)}</span></div><div class="row"><span>가까운 지지</span><span>${level(near.sup)}</span></div><div class="row"><span>장기 지지선 · D</span><span>${tl(r.trendSup,'지지')}</span></div><div class="row"><span>장기 저항선 · D</span><span>${tl(r.trendRes,'저항')}</span></div><div class="row"><span>단기 지지선</span><span>${tl(local.shortSup,'지지',tfSec*1000)}</span></div><div class="row"><span>단기 저항선</span><span>${tl(local.shortRes,'저항',tfSec*1000)}</span></div><div class="row"><span>${local.zone&&!local.zone.below?'반락 후보':'반등 후보'}</span><span>${local.zone?`${price(local.zone.p)} · ${local.zone.kinds.join(' / ')}`:'독립 근거 2종류 겹침 없음'}</span></div><div class="row"><span>피보나치</span><span>${local.fib?`0.5 ${price(local.fib.g50)}<br>0.618 ${price(local.fib.g618)}`:'확정 스윙 대기 / 변동폭 부족'}</span></div><div class="row"><span>매물대 · 화면 구간</span><span id="vpInfo">계산 중…</span></div><div class="row"><span>SQ · 4H</span><span>${r.sq.on?'LONG 추적 중':r.sq.pressed?'압축 중':'대기'}</span></div><p class="note">일봉·주봉 레벨은 마감 봉만 사용. 피벗·추세선은 우측 봉 확정 이후 표시됩니다.</p><p id="axisGroups" class="note"></p></section>
     <section id="drawingCard" class="card"><h3>내 수평선 · 가격 알림 <span class="eyebrow">DRAWINGS</span></h3><div id="drawingList"></div><form id="drawingForm" class="inline"><label class="sr-only" for="lineIn">수평선 또는 알림 가격</label><input id="lineIn" type="number" step="any" min="0" placeholder="가격 입력" required><button type="submit">선 추가</button><button type="button" id="addAlert">알림 추가</button></form><div class="card-actions"><button id="clearLines" class="text-danger">내 선 전체 삭제</button><button id="clearAlerts">가격 알림 전체 삭제</button></div><p class="note section-note">선 삭제 모드에서 차트의 내 수평선·추세선을 눌러 삭제할 수 있습니다. 가격 알림은 이 페이지가 실행 중이고 해당 종목을 보고 있을 때만 감시합니다. 앱 종료·절전 중에는 보장되지 않습니다.</p><details class="notice-history"><summary>알림 기록 <span id="noticeCount">0</span>건</summary><div id="noticeHistory"></div></details></section>
     <section class="card"><h3>관심 종목 <button id="refreshWatch" class="pick" aria-label="관심 종목 새로고침">새로고침</button></h3><div id="watch"></div></section>
-    <section class="card"><details class="history-title" id="historyDetails"><summary>신호 기록 <span class="eyebrow">HISTORY</span></summary><table><thead><tr><th>시각 KST</th><th>주기</th><th>방향</th><th>결과</th><th>R</th></tr></thead><tbody>${history.map(p=>`<tr><td><button class="pick history-title" data-jump="${p.t}" data-module="${p.mod}">${fullKst(p.t)}</button></td><td>${p.mod}</td><td>${side(p.dir)}</td><td class="history-status">${p.state}</td><td>${p.r==null?'—':sgn(p.r)+'R'}</td></tr>`).join('')||'<tr><td colspan="5">조회 기간 내 기록 없음</td></tr>'}</tbody></table><p class="note">시각을 누르면 당시 위치로 이동합니다. 현재 주기 범위 밖은 해당 신호의 4H/일봉으로 전환합니다. 과거 위치에서도 판단 패널은 최신 분석입니다.</p>${stats('일봉')}${stats('4H')}<p class="note">범위 밖 ${r.plans.filter(p=>p.state==='범위 밖').length}건은 결과·R 집계에서 제외합니다.</p><p class="note section-note">비용 전 가상 계획 기록 · 수수료·펀딩·슬리피지 제외. 각 모듈은 독립이며 중복 노출을 합산한 계좌 수익률이 아닙니다. 표본 30건 미만은 부족하며 그 이상도 수익성을 보장하지 않습니다.</p></details></section>`;
+    <section class="card"><details class="history-title" id="historyDetails"><summary>주기별 전환 기록 <span class="eyebrow">HISTORY</span></summary><table><thead><tr><th>시각 KST</th><th>주기</th><th>방향</th></tr></thead><tbody>${history.map(p=>`<tr><td><button class="pick history-title" data-jump="${p.t}" data-module="${p.mod}">${fullKst(p.t)}</button></td><td>${p.mod}</td><td>${side(p.dir)}</td></tr>`).join('')||'<tr><td colspan="3">조회 기간 내 기록 없음</td></tr>'}</tbody></table><p class="note">시각을 누르면 당시 위치로 이동합니다. 현재 주기 범위 밖은 해당 신호의 4H/일봉으로 전환합니다. 과거 위치에서도 판단 패널은 최신 분석입니다.</p></details></section>`;
   reconcilePanel(panelHtml);
   $('panel').setAttribute('aria-busy','false');
   $('refreshAnalysis').onclick=()=>load(true);
@@ -155,8 +157,7 @@ function updateLiveUi() {
   const px=bars.at(-1).c;
   if($('livePrice')) $('livePrice').textContent=price(px);
   if($('priceAt')) $('priceAt').textContent=clock(state.lastTick);
-  if($('dailyPlan')) $('dailyPlan').innerHTML=planHtml(result.dailyPlan,px,Date.now());
-  if($('ichiPlan')) $('ichiPlan').innerHTML=planHtml(result.ichiPlan,px,Date.now());
+
   updateLiveExtras();checkLiveShock();scheduleProfile();
   for(const node of document.querySelectorAll('[data-distance]')) node.textContent=`(${sgn(pct(+node.dataset.distance,px))}%)`;
   const watch=state.watch.find(w=>w.s===state.data.symbol);if(watch){watch.px=px;watch.priceAt=state.lastTick;}
@@ -291,8 +292,9 @@ function checkAlerts(currentPrice){
 }
 function notifyNew(){
   const key=`omni-seen-${state.sym}`,seen=store.get(key,0),messages=[];
-  const times=[...result.plans.map(p=>p.t),...result.sq.events.map(e=>e.t)];store.set(key,Math.max(seen,...times));if(!seen)return;
-  for(const p of result.plans.filter(p=>p.t>seen&&Date.now()-p.t<H4&&p.ref!=null))messages.push(`${state.sym} ${p.mod} ${p.dir===1?'LONG':'SHORT'} · 기준 ${price(p.ref)} · 손절 ${price(p.sl)} · 목표 ${price(p.tp)}`);
+  const times=[...result.signals.map(p=>p.t),...result.sq.events.map(e=>e.t)];store.set(key,Math.max(seen,...times));if(!seen)return;
+  if(navigator.onLine && Date.now()-state.lastTick<=30000 && result.decision.dir && result.asOf>seen && Date.now()-result.asOf<H4 && !state.analysisStale)
+    messages.push(`${state.sym} ${result.decision.dir===1?'LONG':'SHORT'} · ${result.decision.reason} · ${fullKst(result.asOf)} KST`);
   for(const e of result.sq.events.filter(e=>e.t>seen&&Date.now()-e.t<H4))messages.push(`${state.sym} ${e.type==='entry'?'SQ LONG':'SQ 종료'} · 4H 마감 기준`);
   if(messages.length)notify(`AngelAreum 새 신호 ${messages.length}건`,messages.join(' / ')+' · 자동 주문 없음');
 }
@@ -316,8 +318,8 @@ async function loadWatch(){
       if(Date.now()<client.cooldownUntil){rows.push(cached?{...cached.row,analysisStale:true}:{s,err:true});continue;}
       try{
         const [h4,d1]=await Promise.all([client.klines(s,'4h',{limit:400,signal:controller.signal}),client.klines(s,'1d',{limit:500,signal:controller.signal})]);
-        const now=Date.now(),r=analyze(h4,d1,now),plan=[r.ichiPlan,r.dailyPlan].filter(p=>p?.state==='진행').sort((a,b)=>b.t-a.t)[0];
-        const row={s,px:h4.at(-1).c,d:r.dailySide,i:r.ichiSide,plan,priceAt:now,analysisAt:now};
+        const now=Date.now(),r=analyze(h4,d1,now),direction=r.decision.dir;
+        const row={s,px:h4.at(-1).c,d:r.dailySide,i:r.ichiSide,direction,priceAt:now,analysisAt:now};
         watchAnalysisCache.set(s,{bucket,row,failed:false});rows.push({...row});
       }catch(error){
         if(controller.signal.aborted)return;
@@ -353,7 +355,7 @@ function renderWatch() {
   // Selected-symbol snapshots can complete after a newer current-price update.
   const selected=state.watch.find(w=>w?.s===state.data?.symbol);
   if(state.ready&&selected&&bars.length&&!selected.err){selected.px=bars.at(-1).c;selected.priceAt=state.lastTick;}
-  box.innerHTML=`<table><thead><tr><th>종목</th><th>가격</th><th>D / 4H</th><th>계획</th></tr></thead><tbody>${state.watch.filter(Boolean).map(w=>`<tr class="${w.s===state.sym?'current':''}"><td><button class="pick" data-sym="${w.s}">${w.s.replace(/USDT$/,'')}</button></td>${w.err?'<td colspan="3" class="warn">조회 실패</td>':`<td data-watchprice="${w.s}" title="가격 조회 ${clock(w.priceAt)} KST">${price(w.px,w.s)}</td><td class="watch-dir">${side(w.d)} / ${side(w.i)}</td><td>${w.plan?side(w.plan.dir):'<span class="muted">WAIT</span>'}</td>`}</tr>`).join('')}</tbody></table><p class="note">${state.watchLoaded?(state.watchAt?'분석 '+fullKst(state.watchAt)+' KST':'분석 시각 없음')+' · 4H 마감 뒤 갱신':'분석 갱신 중…'}<br>가격은 30초 갱신 · 선택 종목은 현재 차트와 동일${state.watchPriceStale?'<br>가격 조회 지연 · 마지막 가격 유지':''}${state.watch.some(w=>w.analysisStale)?'<br>일부 방향 분석 갱신 지연':''}</p>`;
+  box.innerHTML=`<table><thead><tr><th>종목</th><th>가격</th><th>D / 4H</th><th>신호</th></tr></thead><tbody>${state.watch.filter(Boolean).map(w=>`<tr class="${w.s===state.sym?'current':''}"><td><button class="pick" data-sym="${w.s}">${w.s.replace(/USDT$/,'')}</button></td>${w.err?'<td colspan="3" class="warn">조회 실패</td>':`<td data-watchprice="${w.s}" title="가격 조회 ${clock(w.priceAt)} KST">${price(w.px,w.s)}</td><td class="watch-dir">${side(w.d)} / ${side(w.i)}</td><td>${!w.analysisStale && Math.floor(w.analysisAt/H4)===Math.floor(Date.now()/H4) && w.direction?side(w.direction):'<span class="muted">WAIT</span>'}</td>`}</tr>`).join('')}</tbody></table><p class="note">${state.watchLoaded?(state.watchAt?'분석 '+fullKst(state.watchAt)+' KST':'분석 시각 없음')+' · 4H 마감 뒤 갱신':'분석 갱신 중…'}<br>가격은 30초 갱신 · 선택 종목은 현재 차트와 동일${state.watchPriceStale?'<br>가격 조회 지연 · 마지막 가격 유지':''}${state.watch.some(w=>w.analysisStale)?'<br>일부 방향 분석 갱신 지연':''}</p>`;
   for(const b of box.querySelectorAll('[data-sym]')) b.onclick=()=>switchSym(b.dataset.sym);
 }
 async function loadSymbols() {
@@ -430,14 +432,14 @@ function renderFutures() {
   const box=$('futuresContent');if(!box) return;
   const f=state.futures;if(!f || f.symbol!==state.data?.symbol) return;
   box.setAttribute('aria-busy','false');
-  const premium=f.premium,oi=f.oi,ticker=f.ticker,book=f.book;
+  const premium=f.premium,hasFundingTime=Number.isFinite(+premium?.nextFundingTime) && +premium.nextFundingTime>0 && +premium.nextFundingTime<8.64e15,oi=f.oi,ticker=f.ticker,book=f.book;
   const mark=premium?+premium.markPrice:NaN,index=premium?+premium.indexPrice:NaN;
   const funding=premium?+premium.lastFundingRate*100:NaN;
   const bid=book?+book.bidPrice:NaN,ask=book?+book.askPrice:NaN;
   const spread=bid>0&&ask>=bid?(ask-bid)/((ask+bid)/2)*10000:NaN;
   const value=v=>Number.isFinite(v)?price(v):'조회 실패';
   const oiQty=oi?+oi.openInterest:NaN;
-  box.innerHTML=`<div class="metric-grid"><div class="metric"><span class="label">마크가격</span><span class="value">${value(mark)}</span><small>청산·미실현손익 기준 참고</small></div><div class="metric"><span class="label">지수가격</span><span class="value">${value(index)}</span><small>현물 지수</small></div><div class="metric"><span class="label">펀딩비</span><span class="value ${funding>0?'S':funding<0?'L':''}">${Number.isFinite(funding)?(funding>=0?'+':'')+funding.toFixed(4)+'%':'조회 실패'}</span><small>${funding>0?'양수 · 롱 → 숏 지급':funding<0?'음수 · 숏 → 롱 지급':'정산률 확인'}</small></div><div class="metric"><span class="label">다음 펀딩 정산</span><span class="value" id="fundingCountdown">${premium?duration(+premium.nextFundingTime-Date.now()):'조회 실패'}</span><small>${premium?kst(+premium.nextFundingTime)+' KST':'—'}</small></div></div><div class="row"><span>마크 / 지수 괴리</span><span>${mark>0&&index>0?sgn(pct(mark,index))+'%':'조회 실패'}</span></div><div class="row"><span>미결제약정 OI</span><span>${Number.isFinite(oiQty)?fmt(oiQty):'조회 실패'} ${state.sym.replace(/USDT$/,'')}<br><span class="muted">${Number.isFinite(oiQty)&&mark>0?'≈ '+usd(oiQty*mark)+' USDT':'명목 환산 조회 실패'}</span></span></div><div class="row"><span>24h 거래대금</span><span>${ticker?usd(+ticker.quoteVolume)+' USDT':'조회 실패'}</span></div><div class="row"><span>24h 고가 / 저가</span><span>${ticker?price(+ticker.highPrice)+' / '+price(+ticker.lowPrice):'조회 실패'}</span></div><div class="row"><span>매수 / 매도 최우선 호가</span><span>${value(bid)} / ${value(ask)}</span></div><div class="row"><span>호가 스프레드</span><span>${Number.isFinite(spread)?spread.toFixed(2)+' bps':'조회 실패'}</span></div><p class="note">${clock(f.receivedAt)} KST 조회 · 30초마다 갱신<br>스프레드 1 bps = 0.01% · OI는 방향 신호가 아닙니다. 펀딩비는 정산 전 변동할 수 있습니다.${f.errors.length?'<br><span class="warn">일부 데이터 조회 실패 · 다음 갱신에서 재시도</span>':''}</p>${sentimentHtml()}`;
+  box.innerHTML=`<div class="metric-grid"><div class="metric"><span class="label">마크가격</span><span class="value">${value(mark)}</span><small>청산·미실현손익 기준 참고</small></div><div class="metric"><span class="label">지수가격</span><span class="value">${value(index)}</span><small>현물 지수</small></div><div class="metric"><span class="label">펀딩비</span><span class="value ${funding>0?'S':funding<0?'L':''}">${Number.isFinite(funding)?(funding>=0?'+':'')+funding.toFixed(4)+'%':'조회 실패'}</span><small>${funding>0?'양수 · 롱 → 숏 지급':funding<0?'음수 · 숏 → 롱 지급':'정산률 확인'}</small></div><div class="metric"><span class="label">다음 펀딩 정산</span><span class="value" id="fundingCountdown">${hasFundingTime?duration(+premium.nextFundingTime-Date.now()):'조회 실패'}</span><small>${hasFundingTime?kst(+premium.nextFundingTime)+' KST':'—'}</small></div></div><div class="row"><span>마크 / 지수 괴리</span><span>${mark>0&&index>0?sgn(pct(mark,index))+'%':'조회 실패'}</span></div><div class="row"><span>미결제약정 OI</span><span>${Number.isFinite(oiQty)?fmt(oiQty):'조회 실패'} ${state.sym.replace(/USDT$/,'')}<br><span class="muted">${Number.isFinite(oiQty)&&mark>0?'≈ '+usd(oiQty*mark)+' USDT':'명목 환산 조회 실패'}</span></span></div><div class="row"><span>24h 거래대금</span><span>${ticker?usd(+ticker.quoteVolume)+' USDT':'조회 실패'}</span></div><div class="row"><span>24h 고가 / 저가</span><span>${ticker?price(+ticker.highPrice)+' / '+price(+ticker.lowPrice):'조회 실패'}</span></div><div class="row"><span>매수 / 매도 최우선 호가</span><span>${value(bid)} / ${value(ask)}</span></div><div class="row"><span>호가 스프레드</span><span>${Number.isFinite(spread)?spread.toFixed(2)+' bps':'조회 실패'}</span></div><p class="note">${clock(f.receivedAt)} KST 조회 · 30초마다 갱신<br>스프레드 1 bps = 0.01% · OI는 방향 신호가 아닙니다. 펀딩비는 정산 전 변동할 수 있습니다.${f.errors.length?'<br><span class="warn">일부 데이터 조회 실패 · 다음 갱신에서 재시도</span>':''}</p>${sentimentHtml()}`;
   if($('quoteChange')&&ticker) {$('quoteChange').textContent=`${sgn(+ticker.priceChangePercent)}% · 24h`;$('quoteChange').className=+ticker.priceChangePercent>=0?'L':'S';} else if($('quoteChange')) {$('quoteChange').textContent='24h 조회 실패';$('quoteChange').className='muted';}
 }
 async function load(keepView=false) {
@@ -571,7 +573,7 @@ $('tf').onclick=e=>{const tf=e.target.dataset.tf;if(!TF_SEC[tf]||tf===state.tf&&
 $('layers').onchange=e=>{const key=e.target.dataset.layer;if(!Object.hasOwn(LAYER_DEFAULT,key))return;state.layers[key]=e.target.checked;store.set('angel-layers-v3',state.layers);syncControls();if(state.ready)render();};
 $('presets').onclick=e=>{
   const preset=e.target.dataset.preset;if(!preset)return;
-  const enabled=preset==='focus'?['signals','plans','levels','zone','volume','mine','shock']:preset==='structure'?['signals','plans','trend','shortTrend','levels','sr','fib','zone','volume','mine','shock']:Object.keys(LAYER_DEFAULT);
+  const enabled=preset==='focus'?['signals','radar','levels','zone','volume','mine','shock']:preset==='structure'?['signals','radar','trend','shortTrend','levels','sr','fib','zone','volume','mine','shock']:Object.keys(LAYER_DEFAULT);
   state.layers=Object.fromEntries(Object.keys(LAYER_DEFAULT).map(k=>[k,enabled.includes(k)]));store.set('angel-layers-v3',state.layers);syncControls();if(state.ready)render();toast(`${preset==='focus'?'집중':preset==='structure'?'구조':'전체'} 레이어 적용`);
 };
 document.addEventListener('click',e=>{if(!$('layerMenu').contains(e.target))$('layerMenu').open=false;});
@@ -598,8 +600,8 @@ const layoutObserver=new ResizeObserver(()=>document.documentElement.style.setPr
 for(const el of [$('header'),document.querySelector('.toolbar'),$('decision')])layoutObserver.observe(el);
 function heartbeat(){
   const now=Date.now();if($('cd4'))$('cd4').textContent=countdown(H4);if($('cd1'))$('cd1').textContent=countdown(DAY);
-  if($('fundingCountdown')&&state.futures?.premium)$('fundingCountdown').textContent=duration(+state.futures.premium.nextFundingTime-now);
-  if(state.ready){const age=Math.floor((now-state.lastTick)/1000);$('lastTick').textContent=`마지막 수신 ${age}초 전 · ${state.transport==='WS'?'WebSocket':'REST'} · KST`;if(client.cooldownUntil>now)setStatus(`조회 제한 · ${duration(client.cooldownUntil-now)} 후 재시도`,'err');else if(age>30)setStatus('시세 지연 · 마지막 수신 확인','err');if(age>30)updateSummary();if(age>60&&!state.loading&&!state.refreshing&&!state.analysisStale&&navigator.onLine&&now>=client.cooldownUntil)load(true);}
+  if($('fundingCountdown')&&Number.isFinite(+state.futures?.premium?.nextFundingTime)&&+state.futures.premium.nextFundingTime>0&&+state.futures.premium.nextFundingTime<8.64e15)$('fundingCountdown').textContent=duration(+state.futures.premium.nextFundingTime-now);
+  if(state.ready){const age=Math.floor((now-state.lastTick)/1000);$('lastTick').textContent=`마지막 수신 ${age}초 전 · ${state.transport==='WS'?'WebSocket':'REST'} · KST`;if(client.cooldownUntil>now)setStatus(`조회 제한 · ${duration(client.cooldownUntil-now)} 후 재시도`,'err');else if(age>30)setStatus('시세 지연 · 마지막 수신 확인','err');if(age>30||result?.asOf!==Math.floor(now/H4)*H4)updateSummary();if(age>60&&!state.loading&&!state.refreshing&&!state.analysisStale&&navigator.onLine&&now>=client.cooldownUntil)load(true);}
 }
 setInterval(heartbeat,1000);
 setInterval(pollLatestPrice,5000);
@@ -609,5 +611,5 @@ setInterval(()=>{if(!document.hidden)loadWatch();},60000);
 setInterval(()=>{if(!document.hidden)loadWatchPrices();},30000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(state.ready){if(Math.floor((Date.now()-5000)/H4)>Math.floor(state.data.receivedAt/H4))load(true);else pollLatestPrice();}loadWatch();loadFutures();}});
 window.addEventListener('online',()=>{if(!state.loading)load(true);});
-window.addEventListener('offline',()=>setStatus('오프라인 · 시세 감시 일시 중지','err'));
+window.addEventListener('offline',()=>{updateSummary();setStatus('오프라인 · 시세 감시 일시 중지','err');});
 if(typeof LightweightCharts==='undefined'){chartState('차트 라이브러리 로딩 실패','네트워크 연결을 확인한 뒤 새로고침하세요',true);}else{syncControls();load();loadWatch();loadSymbols();window.angelAreumStarted=true;}
