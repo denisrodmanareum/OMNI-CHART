@@ -203,6 +203,12 @@ function render() {
       : e.type === "rebound" ? { time, position: "belowBar", shape: "circle", color: "#7dd3fc", text: "반등" }
       : { time, position: "aboveBar", shape: "circle", color: "#fda4af", text: "반락" });
   }
+  local.divs=OmniV9.divergences(bars,tfSec*1000,Date.now());
+  if(L.divergence) for(const x of local.divs.slice(-12)){
+    const up=x.dir===1;
+    markers.push({time:sec(x.t),position:up?'belowBar':'aboveBar',shape:'circle',
+      color:up?'#2dd4bf':'#fb7185',text:up?'RSI+':'RSI−'});
+  }
   markers.sort((a, b) => a.time - b.time);
   candles.setMarkers(markers);
 

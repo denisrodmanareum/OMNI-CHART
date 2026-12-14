@@ -27,7 +27,7 @@ function syncControls() {
   for(const b of $('tf').querySelectorAll('button')) {const active=b.dataset.tf===state.tf;b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));}
   for(const b of $('layers').querySelectorAll('input')) b.checked=!!state.layers[b.dataset.layer];
   const matchPreset=preset=>Object.keys(LAYER_DEFAULT).every(k=>!!state.layers[k]===preset.includes(k));
-  const presetKeys={focus:['signals','radar','levels','zone','volume','mine','shock'],structure:['signals','radar','trend','shortTrend','levels','sr','fib','zone','volume','mine','shock','vprofile'],pro:Object.keys(LAYER_DEFAULT)};
+  const presetKeys={focus:['signals','divergence','radar','levels','zone','volume','mine','shock'],structure:['signals','divergence','radar','trend','shortTrend','levels','sr','fib','zone','volume','mine','shock','vprofile'],pro:Object.keys(LAYER_DEFAULT)};
   for(const b of $('presets').querySelectorAll('button')) b.setAttribute('aria-pressed',String(matchPreset(presetKeys[b.dataset.preset])));
   for(const id of ['drawLine','drawTrend','drawAlert','deleteLine']) $(id).disabled=!state.ready;
   $('autoScale').setAttribute('aria-pressed',String(state.auto));
@@ -207,8 +207,11 @@ function renderPanel(near) {
   const panelHtml=`
     <section class="card quote-card"><h3><span>${escapeHtml(state.data.symbol)}</span><span class="badge">USDT PERPETUAL</span></h3><div id="livePrice" class="big">${price(px)}</div><div class="quote-meta"><span id="quoteChange" class="muted">24h 조회 중</span><span class="badge">${state.tf.toUpperCase()} CHART</span></div><div class="note">마지막 체결가 · <span id="priceAt">${clock(state.lastTick)}</span> KST</div></section>
     <section class="card"><h3>반등·반락 예상 <span class="eyebrow">4H · KST</span></h3><div id="turnBody">${radarHtml(r)}</div><div id="turnDelay" hidden>최신 데이터 대기</div></section>
+    ${divCard9(local.divs)}
     <section class="card"><h3>시장 흐름 <span class="eyebrow">5M — 1D</span></h3><div id="contextBody">${contextHtml()}</div><div id="contextDelay" hidden>데이터 지연 · 분석 대기</div></section>
     <section class="card"><h3>방향 분석 <button id="refreshAnalysis" class="pick" aria-label="분석 새로고침">새로고침</button></h3><div class="row"><span>일봉 / 4H 방향</span><span>${side(r.dailySide)} / ${side(r.ichiSide)}</span></div><div class="row"><span>일봉 추세 지속</span><span>${runTxt}</span></div><div class="row"><span>다음 4H 판단</span><span id="cd4">${countdown(H4)}</span></div><div class="row"><span>다음 일봉 판단</span><span id="cd1">${countdown(DAY)}</span></div><p class="note" id="analysisAt">분석 ${fullKst(state.data.receivedAt)} KST</p><p class="note">일봉은 7·30일 모멘텀, 4H는 전환선·기준선 기준입니다. 상단 신호는 최근 4H 마감에서 새 전환과 두 방향 일치가 모두 필요합니다. 차트 화살표는 주기별 전환입니다. 2 ATR이 종가의 10% 초과 시 해당 전환은 제외합니다.</p></section>
+    ${tapeCard()}
+    ${scoreCard9()}
     <section class="card"><h3>선물 시장 <span class="eyebrow">DERIVATIVES</span></h3><div id="futuresContent" aria-busy="true" class="muted">마크가격 · 펀딩 · OI 조회 중…</div></section>
     ${shockCardHtml(px)}
     <section class="card"><h3>가격 구조 <span class="eyebrow">CONFLUENCE</span></h3><div class="row"><span>가까운 저항</span><span>${level(near.res)}</span></div><div class="row"><span>가까운 지지</span><span>${level(near.sup)}</span></div><div class="row"><span>장기 지지선 · D</span><span>${tl(r.trendSup,'지지')}</span></div><div class="row"><span>장기 저항선 · D</span><span>${tl(r.trendRes,'저항')}</span></div><div class="row"><span>단기 지지선</span><span>${tl(local.shortSup,'지지',tfSec*1000)}</span></div><div class="row"><span>단기 저항선</span><span>${tl(local.shortRes,'저항',tfSec*1000)}</span></div><div class="row"><span>${local.zone&&!local.zone.below?'반락 후보':'반등 후보'}</span><span>${local.zone?`${price(local.zone.p)} · ${local.zone.kinds.join(' / ')}`:'독립 근거 2종류 겹침 없음'}</span></div><div class="row"><span>피보나치</span><span>${local.fib?`0.5 ${price(local.fib.g50)}<br>0.618 ${price(local.fib.g618)}`:'확정 스윙 대기 / 변동폭 부족'}</span></div><div class="row"><span>매물대 · 화면 구간</span><span id="vpInfo">계산 중…</span></div><div class="row"><span>SQ · 4H</span><span>${r.sq.on?'LONG 추적 중':r.sq.pressed?'압축 중':'대기'}</span></div><p class="note">일봉·주봉 레벨은 마감 봉만 사용. 피벗·추세선은 우측 봉 확정 이후 표시됩니다.</p><p id="axisGroups" class="note"></p></section>
@@ -216,6 +219,12 @@ function renderPanel(near) {
     <section class="card"><h3>관심 종목 <button id="refreshWatch" class="pick" aria-label="관심 종목 새로고침">새로고침</button></h3><div id="watch"></div></section>
     <section class="card"><details class="history-title" id="historyDetails"><summary>주기별 전환 기록 <span class="eyebrow">HISTORY</span></summary><table><thead><tr><th>시각 KST</th><th>주기</th><th>방향</th></tr></thead><tbody>${history.map(p=>`<tr><td><button class="pick history-title" data-jump="${p.t}" data-module="${p.mod}">${fullKst(p.t)}</button></td><td>${p.mod}</td><td>${side(p.dir)}</td></tr>`).join('')||'<tr><td colspan="3">조회 기간 내 기록 없음</td></tr>'}</tbody></table><p class="note">시각을 누르면 당시 위치로 이동합니다. 현재 주기 범위 밖은 해당 신호의 4H/일봉으로 전환합니다. 과거 위치에서도 판단 패널은 최신 분석입니다.</p></details></section>`;
   reconcilePanel(panelHtml);
+  $('limit9').onchange=e=>{
+    tradeLimit=+e.target.value;store.set('omni-large-limit',tradeLimit);
+    if(feed)feed.trades=[];
+    paintFeed();
+  };
+  paintFeed();
   $('panel').setAttribute('aria-busy','false');
   $('refreshAnalysis').onclick=()=>load(true);
   $('refreshAnalysis').disabled=state.refreshing;
@@ -406,7 +415,7 @@ async function loadWatch(){
       try{
         const [h4,d1]=await Promise.all([client.klines(s,'4h',{limit:400,signal:controller.signal}),client.klines(s,'1d',{limit:500,signal:controller.signal})]);
         const now=Date.now(),r=analyze(h4,d1,now),direction=r.decision.dir;
-        const row={s,px:h4.at(-1).c,d:r.dailySide,i:r.ichiSide,direction,priceAt:now,analysisAt:now};
+        const row={s,asOf:r.fresh?r.asOf:0,radar:r.radar,px:h4.at(-1).c,d:r.dailySide,i:r.ichiSide,direction,priceAt:now,analysisAt:now};
         watchAnalysisCache.set(s,{bucket,row,failed:false});rows.push({...row});
       }catch(error){
         if(controller.signal.aborted)return;
@@ -436,6 +445,7 @@ async function loadWatchPrices(){
   renderWatch();
 }
 function renderWatch() {
+  drawScanner9();
   const box=$('watch');if(!box) return;
   if(!state.watchLoaded && !state.watch.length){box.textContent='관심 종목 분석 중…';return;}
   if(!watchList().length){box.innerHTML='<p class="note">관심 종목이 없습니다. 상단 별 버튼으로 추가하세요.</p>';return;}
@@ -531,6 +541,7 @@ function renderFutures() {
 }
 async function load(keepView=false) {
   if(keepView&&state.ready&&state.data?.symbol===state.sym&&state.data?.timeframe===state.tf)return refreshCurrent();
+  stopFeed();
   resetContext();
   analysisController?.abort();analysisController=null;state.refreshing=false;
   clearTimeout(reconnectTimer);clearTimeout(refreshTimer);clearTimeout(liveUiTimer);liveUiTimer=null;
@@ -547,7 +558,7 @@ async function load(keepView=false) {
   try {
     const data=await selection.load(symbol,timeframe);if(!data) return;
     state.data=data;state.ready=true;state.loading=false;state.lastTick=Date.now();state.lastWsAt=0;state.transport='REST';state.analysisStale=false;refreshFailures=0;bars=data.bars;
-    result=analyze(data.h4,data.d1,Date.now());
+    result=analyze(data.h4,data.d1,Date.now());record9();
     applyPriceFormat(data.meta);
     candles.setData(bars.map(toCandle));volume.setData(bars.map(toVolume));
     render();
@@ -556,7 +567,7 @@ async function load(keepView=false) {
     chart.priceScale('right').applyOptions({autoScale:state.auto});
     $('chartState').hidden=true;syncControls();setMode(null);notifyNew();loadContext();
     setStatus('실시간 연결 중');
-    connectLive(data);connectLiquidations();
+    connectLive(data);connectLiquidations();startFeed();
     scheduleRefresh(H4-Date.now()%H4+5000);loadFutures();loadSentiment();
     if(pendingJump!=null){const time=pendingJump;pendingJump=null;focusSignal(time);}
   } catch(error) {
@@ -583,7 +594,7 @@ async function refreshCurrent(){
     resetContext();state.data=next;bars=merged;state.analysisStale=false;refreshFailures=0;if(revision===state.liveRevision){state.lastTick=next.receivedAt;state.transport='REST';}
     if(next.timeframe==='4h')next.h4=mergeRefreshBars(next.h4,merged,revision!==state.liveRevision?since:Infinity);
     if(next.timeframe==='1d')next.d1=mergeRefreshBars(next.d1,merged,revision!==state.liveRevision?since:Infinity);
-    result=analyze(next.h4,next.d1,Date.now());
+    result=analyze(next.h4,next.d1,Date.now());record9();
     candles.setData(bars.map(toCandle));volume.setData(bars.map(toVolume));applyPriceFormat(next.meta);render();
     if(following)chart.timeScale().scrollToRealTime();else chart.timeScale().setVisibleRange(view);
     if(!selection.socket||selection.socket.readyState>1)connectLive(next);
@@ -661,7 +672,7 @@ $('tf').onclick=e=>{const tf=e.target.dataset.tf;if(!TF_SEC[tf]||tf===state.tf&&
 $('layers').onchange=e=>{const key=e.target.dataset.layer;if(!Object.hasOwn(LAYER_DEFAULT,key))return;state.layers[key]=e.target.checked;store.set('angel-layers-v3',state.layers);syncControls();if(state.ready)render();};
 $('presets').onclick=e=>{
   const preset=e.target.dataset.preset;if(!preset)return;
-  const enabled=preset==='focus'?['signals','radar','levels','zone','volume','mine','shock']:preset==='structure'?['signals','radar','trend','shortTrend','levels','sr','fib','zone','volume','mine','shock']:Object.keys(LAYER_DEFAULT);
+  const enabled=preset==='focus'?['signals','divergence','radar','levels','zone','volume','mine','shock']:preset==='structure'?['signals','divergence','radar','trend','shortTrend','levels','sr','fib','zone','volume','mine','shock']:Object.keys(LAYER_DEFAULT);
   state.layers=Object.fromEntries(Object.keys(LAYER_DEFAULT).map(k=>[k,enabled.includes(k)]));store.set('angel-layers-v3',state.layers);syncControls();if(state.ready)render();toast(`${preset==='focus'?'집중':preset==='structure'?'구조':'전체'} 레이어 적용`);
 };
 document.addEventListener('click',e=>{if(!$('layerMenu').contains(e.target))$('layerMenu').open=false;});
