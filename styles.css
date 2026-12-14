@@ -20,3 +20,12 @@
 .depth-map{display:grid;grid-template-columns:repeat(12,1fr);gap:1px;background:#0a1321;margin:2px 0}
 .depth-line:nth-child(5){border-top:1px dashed #53718c}
 #scan9+h3,#prints9+p+h3{margin-top:16px}
+#levels10 table{font-variant-numeric:tabular-nums;width:100%;table-layout:fixed}
+#levels10 th:first-child,#levels10 td:first-child{width:22%}
+#levels10 td{white-space:normal;overflow-wrap:anywhere}
+#levels10 .current{background:#223955}
+#levels10 .pick{font-weight:600}
+#levels10 .sr-detail{padding:5px 0;border-bottom:1px solid var(--line)}
+#levels10 .sr-detail .row{padding:1px 0}
+#levels10 .sr-detail .note{margin-top:2px}
+#levels10 .sr-history{font-size:12px;line-height:1.6;background:#0d1727;padding:9px;margin-top:9px;border-radius:7px}

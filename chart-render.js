@@ -1,6 +1,7 @@
 function analyzeChart(now) {
   const cb = contiguousTail(bars.filter(b => b.ct < now),TF_SEC[state.tf]*1000), atr = wilderAtr(cb, 14), a = atr.at(-1);
-  const local = localLevels(cb, SR_PRD[state.tf], atr);
+  const levels10=OmniLevels.build(cb,state.tf,TF_SEC[state.tf]*1000,now,state.data.meta.tickSize);
+  const local=levels10?[...levels10.sup,...levels10.res]:[];
   const fib = fibAnchors(cb);
   const fibUseful = fib && a && fib.hi - fib.lo >= a;
   const px = bars.at(-1).c, r = result, tfSec = TF_SEC[state.tf];
@@ -15,12 +16,12 @@ function analyzeChart(now) {
   const dir = tfSec <= 86400 && r.dailySide ? r.dailySide : tfSec <= 14400 ? r.ichiSide : 0;
   const zone = dir && a ? pickZone(cands, px, a, dir === -1) : null;
   // 단기 추세선: 현재 차트 주기의 좌우 5봉 피벗으로 같은 규칙(낮아지는 고점·높아지는 저점, 종가 이탈)을 쓴다.
-  // 지지·저항용 피벗(8~15봉)은 급락·급등 중에 새 쌍이 늦게 생겨 최근 흐름을 놓친다.
+  // 추세선은 수평 구간과 별도로 계산한다.
   const shortSup = longTrend(cb, 5, false), shortRes = longTrend(cb, 5, true);
   // 급변동: 현재 차트 주기의 마감 봉 기준. 4H 상태는 차트 주기와 무관하게 함께 본다.
   const shock = shockEvents(cb, tfSec * 1000);
   const shock4 = tfSec === 14400 ? shock : shockEvents((state.data?.h4 || []).filter(b => b.ct < now), H4);
-  return { local, fib: fibUseful ? fib : null, zone: zone && { ...zone, below: dir === -1, half: a * 0.3 }, atr: a, shortSup, shortRes, shock, shock4, rsi: rsi(cb, 14).at(-1) };
+  return { local, levels10, fib: fibUseful ? fib : null, zone: zone && { ...zone, below: dir === -1, half: a * 0.3 }, atr: a, shortSup, shortRes, shock, shock4, rsi: rsi(cb, 14).at(-1) };
 }
 
 // ---------- 차트 ----------
@@ -272,19 +273,21 @@ function render() {
     const tr = trends[k], start = tr ? eventBar(bars, Math.max(tr.t1, bars[0].t)) : null;
     s.setData(tr && start != null ? segment(start, lastT, trendAt(tr, start), trendAt(tr, lastT)) : []);
   });
-  // 지지·저항: 2회 이상 확인된 강한 레벨은 굵은 실선, 1회 레벨은 옅은 점선으로 모두 그린다.
+  // Prior closed-bar roles remain fixed until a close beyond the band.
   const srLevels = L.sr ? local.local : [];
-  axisCandidates=[...(L.levels?[near.res,near.sup].filter(Boolean).map(lv=>({p:lv.p,title:`${lv.label} ${lv.p>=px?'저항':'지지'}`})):[]),...srLevels.map(lv=>({p:lv.p,title:`${lv.p>=px?'저항':'지지'} ${lv.touches}회`}))];
+  axisCandidates=[...(L.levels?[near.res,near.sup].filter(Boolean).map(lv=>({p:lv.p,title:`${lv.label} ${lv.p>=px?'저항':'지지'}`})):[]),...srLevels.map(lv=>({p:lv.p,side:lv.dir===1?'sup':'res',title:`${levelLabels[state.tf]} ${lv.dir===1?'지지':'저항'}${lv.strong?' ◆':''}`}))];
   srSeries.forEach((s, k) => {
     const lv = srLevels[k];
     if (!lv) { s.setData([]); return; }
-    const res = lv.p > px, strongLv = lv.touches >= 2;
+    const res = lv.dir<0, strongLv = lv.strong;
     s.applyOptions({
       color: res ? (strongLv ? "#ff7189" : "rgba(255,113,137,.7)") : (strongLv ? "#35e0bd" : "rgba(53,224,189,.7)"),
       lineWidth: strongLv ? 3 : 2, lineStyle: strongLv ? LightweightCharts.LineStyle.Solid : LightweightCharts.LineStyle.Dotted,
       title: "",
     });
-    s.setData(segment(Math.max(lv.t, bars[0].t), lastT, lv.p, lv.p));
+    if(lv.t>=lastT){
+      s.setData([{time:sec(lastT),value:lv.p}]);
+    }else s.setData(segment(Math.max(lv.t, bars[0].t), lastT, lv.p, lv.p));
   });
   const shortData = t => !L.shortTrend || !t ? [] : segment(Math.max(t.t1, bars[0].t), t.broken ? t.breakT : lastT, t.at(Math.max(t.t1, bars[0].t)), t.at(t.broken ? t.breakT : lastT));
   stSupLine.setData(shortData(local.shortSup));

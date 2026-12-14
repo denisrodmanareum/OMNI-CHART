@@ -508,7 +508,7 @@ function mergeRefreshBars(fetched,current,since,preserveRange=null){
 function groupAxisLevels(levels,px,tolerance){
   const groups=[];
   for(const level of [...levels].filter(v=>Number.isFinite(v.p)&&v.p>0).sort((a,b)=>a.p-b.p)){
-    const side=level.p>=px?'res':'sup',last=groups.at(-1);
+    const side=level.side??(level.p>=px?'res':'sup'),last=groups.at(-1);
     if(last&&last.side===side&&level.p-last.high<=tolerance){last.items.push(level);last.high=level.p;if(side==='sup')last.p=level.p;}
     else groups.push({side,p:level.p,low:level.p,high:level.p,items:[level]});
   }

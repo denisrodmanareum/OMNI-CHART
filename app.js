@@ -148,6 +148,7 @@ function contextHtml(){
     <p class="note">마감 봉 기준 · EMA 20·50 정렬과 종가로 방향을 비교합니다. 체결차는 최근 12봉 순매수 체결량 ÷ 총량입니다. 유사 사례는 4H 종가의 EMA 20 위치와 3봉 변동 방향·크기를 비교합니다. ±0.25 ATR 이내는 보합입니다. 과거 분포이며 상단 신호와 별개입니다.</p>`;
 }
 function drawContext(){
+  updateLevels10();
   const el=$('contextBody');
   if(el){const html=contextHtml();if(el._lastContext!==html){el.innerHTML=html;el._lastContext=html;}}
 }
@@ -156,19 +157,21 @@ async function loadContext(){
   const data=state.data,now=Date.now();
   if(contextCache?.data!==data){
     const h4=contiguousTail(data.h4.filter(x=>x.ct<now),H4);
-    contextCache={data,frames:{},analog:AngelCore.analogDirections(h4),retry:0};
+    contextCache={data,levels:{},frames:{},analog:AngelCore.analogDirections(h4),retry:0};
   }
   const cache=contextCache;
   if(now<cache.retry) return;
   const controller=contextRequest=new AbortController();
   try{
-    await Promise.all(contextFrames.map(async tf=>{
+    await Promise.all(levelFrames.map(async tf=>{
       const ms=TF_SEC[tf]*1000;
-      if(cache.frames[tf]?.asOf===Math.floor(now/ms)*ms) return;
+      const due=OmniLevels.boundary(now,ms);
+      if(cache.levels[tf]?.asOf===due && (!contextFrames.includes(tf)||cache.frames[tf]?.asOf===due)) return;
       try{
         const rows=tf==='4h'?data.h4:tf==='1d'?data.d1:
-          await client.klines(data.symbol,tf,{limit:120,signal:controller.signal});
-        cache.frames[tf]=AngelCore.frameContext(rows,ms,now);
+          tf===state.tf?bars:await client.klines(data.symbol,tf,{limit:490,signal:controller.signal});
+        cache.levels[tf]=tf===state.tf?local?.levels10:OmniLevels.build(rows,tf,ms,now,data.meta.tickSize);
+        if(contextFrames.includes(tf))cache.frames[tf]=AngelCore.frameContext(rows,ms,now);
       }catch{cache.frames[tf]=null;}
     }));
     if(!controller.signal.aborted && cache===contextCache && state.data===data){
@@ -206,6 +209,7 @@ function renderPanel(near) {
   const history=[...r.signals].reverse().slice(0,12);
   const panelHtml=`
     <section class="card quote-card"><h3><span>${escapeHtml(state.data.symbol)}</span><span class="badge">USDT PERPETUAL</span></h3><div id="livePrice" class="big">${price(px)}</div><div class="quote-meta"><span id="quoteChange" class="muted">24h 조회 중</span><span class="badge">${state.tf.toUpperCase()} CHART</span></div><div class="note">마지막 체결가 · <span id="priceAt">${clock(state.lastTick)}</span> KST</div></section>
+    <section class="card"><h3>시간대별 지지·저항 <span class="eyebrow">S / R · V10</span></h3><div id="levels10"></div></section>
     <section class="card"><h3>반등·반락 예상 <span class="eyebrow">4H · KST</span></h3><div id="turnBody">${radarHtml(r)}</div><div id="turnDelay" hidden>최신 데이터 대기</div></section>
     ${divCard9(local.divs)}
     <section class="card"><h3>시장 흐름 <span class="eyebrow">5M — 1D</span></h3><div id="contextBody">${contextHtml()}</div><div id="contextDelay" hidden>데이터 지연 · 분석 대기</div></section>
@@ -214,11 +218,12 @@ function renderPanel(near) {
     ${scoreCard9()}
     <section class="card"><h3>선물 시장 <span class="eyebrow">DERIVATIVES</span></h3><div id="futuresContent" aria-busy="true" class="muted">마크가격 · 펀딩 · OI 조회 중…</div></section>
     ${shockCardHtml(px)}
-    <section class="card"><h3>가격 구조 <span class="eyebrow">CONFLUENCE</span></h3><div class="row"><span>가까운 저항</span><span>${level(near.res)}</span></div><div class="row"><span>가까운 지지</span><span>${level(near.sup)}</span></div><div class="row"><span>장기 지지선 · D</span><span>${tl(r.trendSup,'지지')}</span></div><div class="row"><span>장기 저항선 · D</span><span>${tl(r.trendRes,'저항')}</span></div><div class="row"><span>단기 지지선</span><span>${tl(local.shortSup,'지지',tfSec*1000)}</span></div><div class="row"><span>단기 저항선</span><span>${tl(local.shortRes,'저항',tfSec*1000)}</span></div><div class="row"><span>${local.zone&&!local.zone.below?'반락 후보':'반등 후보'}</span><span>${local.zone?`${price(local.zone.p)} · ${local.zone.kinds.join(' / ')}`:'독립 근거 2종류 겹침 없음'}</span></div><div class="row"><span>피보나치</span><span>${local.fib?`0.5 ${price(local.fib.g50)}<br>0.618 ${price(local.fib.g618)}`:'확정 스윙 대기 / 변동폭 부족'}</span></div><div class="row"><span>매물대 · 화면 구간</span><span id="vpInfo">계산 중…</span></div><div class="row"><span>SQ · 4H</span><span>${r.sq.on?'LONG 추적 중':r.sq.pressed?'압축 중':'대기'}</span></div><p class="note">일봉·주봉 레벨은 마감 봉만 사용. 피벗·추세선은 우측 봉 확정 이후 표시됩니다.</p><p id="axisGroups" class="note"></p></section>
+    <section class="card"><h3>가격 구조 <span class="eyebrow">CONFLUENCE</span></h3><div class="row"><span>상위 레벨 저항</span><span>${level(near.res)}</span></div><div class="row"><span>상위 레벨 지지</span><span>${level(near.sup)}</span></div><div class="row"><span>장기 지지선 · D</span><span>${tl(r.trendSup,'지지')}</span></div><div class="row"><span>장기 저항선 · D</span><span>${tl(r.trendRes,'저항')}</span></div><div class="row"><span>단기 지지선</span><span>${tl(local.shortSup,'지지',tfSec*1000)}</span></div><div class="row"><span>단기 저항선</span><span>${tl(local.shortRes,'저항',tfSec*1000)}</span></div><div class="row"><span>${local.zone&&!local.zone.below?'반락 후보':'반등 후보'}</span><span>${local.zone?`${price(local.zone.p)} · ${local.zone.kinds.join(' / ')}`:'독립 근거 2종류 겹침 없음'}</span></div><div class="row"><span>피보나치</span><span>${local.fib?`0.5 ${price(local.fib.g50)}<br>0.618 ${price(local.fib.g618)}`:'확정 스윙 대기 / 변동폭 부족'}</span></div><div class="row"><span>매물대 · 화면 구간</span><span id="vpInfo">계산 중…</span></div><div class="row"><span>SQ · 4H</span><span>${r.sq.on?'LONG 추적 중':r.sq.pressed?'압축 중':'대기'}</span></div><p class="note">일봉·주봉 레벨은 마감 봉만 사용. 피벗·추세선은 우측 봉 확정 이후 표시됩니다.</p><p id="axisGroups" class="note"></p></section>
     <section id="drawingCard" class="card"><h3>내 수평선 · 가격 알림 <span class="eyebrow">DRAWINGS</span></h3><div id="drawingList"></div><form id="drawingForm" class="inline"><label class="sr-only" for="lineIn">수평선 또는 알림 가격</label><input id="lineIn" type="number" step="any" min="0" placeholder="가격 입력" required><button type="submit">선 추가</button><button type="button" id="addAlert">알림 추가</button></form><div class="card-actions"><button id="clearLines" class="text-danger">내 선 전체 삭제</button><button id="clearAlerts">가격 알림 전체 삭제</button></div><p class="note section-note">선 삭제 모드에서 차트의 내 수평선·추세선을 눌러 삭제할 수 있습니다. 가격 알림은 이 페이지가 실행 중이고 해당 종목을 보고 있을 때만 감시합니다. 앱 종료·절전 중에는 보장되지 않습니다.</p><details class="notice-history"><summary>알림 기록 <span id="noticeCount">0</span>건</summary><div id="noticeHistory"></div></details></section>
     <section class="card"><h3>관심 종목 <button id="refreshWatch" class="pick" aria-label="관심 종목 새로고침">새로고침</button></h3><div id="watch"></div></section>
     <section class="card"><details class="history-title" id="historyDetails"><summary>주기별 전환 기록 <span class="eyebrow">HISTORY</span></summary><table><thead><tr><th>시각 KST</th><th>주기</th><th>방향</th></tr></thead><tbody>${history.map(p=>`<tr><td><button class="pick history-title" data-jump="${p.t}" data-module="${p.mod}">${fullKst(p.t)}</button></td><td>${p.mod}</td><td>${side(p.dir)}</td></tr>`).join('')||'<tr><td colspan="3">조회 기간 내 기록 없음</td></tr>'}</tbody></table><p class="note">시각을 누르면 당시 위치로 이동합니다. 현재 주기 범위 밖은 해당 신호의 4H/일봉으로 전환합니다. 과거 위치에서도 판단 패널은 최신 분석입니다.</p></details></section>`;
   reconcilePanel(panelHtml);
+  updateLevels10();
   $('limit9').onchange=e=>{
     tradeLimit=+e.target.value;store.set('omni-large-limit',tradeLimit);
     if(feed)feed.trades=[];
@@ -634,6 +639,7 @@ function applyLiveBar(bar,closed,transport) {
   state.lastTick=Date.now();state.transport=transport;state.liveRevision++;
   setStatus(state.analysisStale?'가격 갱신 중 · 분석 재시도':transport==='WS'?'실시간':'REST 보완 · 5초 갱신',state.analysisStale?'err':transport==='WS'?'live':'');
   updateLiveIndicators();renderLegend(null);checkAlerts(bar.c);queueLiveUi();scheduleAxisCaptions();
+  if(!closed && bar.t>last.t && expected<H4 && local?.levels10?.asOf!==bar.t)render();
   if(closed){
     if(expected<H4&&(bar.t+expected)%H4!==0){const data=state.data;requestAnimationFrame(()=>{if(state.ready&&selection.current(data))render();});}
     else scheduleRefresh(3000);
@@ -698,6 +704,7 @@ document.querySelector('.skip').onclick=()=>$('panel').focus({preventScroll:true
 const layoutObserver=new ResizeObserver(()=>document.documentElement.style.setProperty('--chrome-height',`${Math.ceil($('header').getBoundingClientRect().height+document.querySelector('.toolbar').getBoundingClientRect().height+$('decision').getBoundingClientRect().height)}px`));
 for(const el of [$('header'),document.querySelector('.toolbar'),$('decision')])layoutObserver.observe(el);
 function heartbeat(){
+  if(state.ready && !document.hidden)updateLevels10();
   const now=Date.now();if($('cd4'))$('cd4').textContent=countdown(H4);if($('cd1'))$('cd1').textContent=countdown(DAY);
   if($('fundingCountdown')&&Number.isFinite(+state.futures?.premium?.nextFundingTime)&&+state.futures.premium.nextFundingTime>0&&+state.futures.premium.nextFundingTime<8.64e15)$('fundingCountdown').textContent=duration(+state.futures.premium.nextFundingTime-now);
   if(state.ready){const age=Math.floor((now-state.lastTick)/1000);$('lastTick').textContent=`마지막 수신 ${age}초 전 · ${state.transport==='WS'?'WebSocket':'REST'} · KST`;if(client.cooldownUntil>now)setStatus(`조회 제한 · ${duration(client.cooldownUntil-now)} 후 재시도`,'err');else if(age>30)setStatus('시세 지연 · 마지막 수신 확인','err');if(age>30||result?.asOf!==Math.floor(now/H4)*H4)updateSummary();if(age>60&&!state.loading&&!state.refreshing&&!state.analysisStale&&navigator.onLine&&now>=client.cooldownUntil)load(true);}
@@ -706,9 +713,11 @@ setInterval(heartbeat,1000);
 setInterval(()=>{
   if(!state.ready || document.hidden || !navigator.onLine) return;
   const now=Date.now();
-  if(contextFrames.some(tf=>{
+  if(levelFrames.some(tf=>{
     const ms=TF_SEC[tf]*1000;
-    return contextCache?.frames[tf]?.asOf!==Math.floor(now/ms)*ms;
+    const due=OmniLevels.boundary(now,ms);
+    return (tf!==state.tf && contextCache?.levels[tf]?.asOf!==due) ||
+      (contextFrames.includes(tf)&&contextCache?.frames[tf]?.asOf!==due);
   })){
     drawContext();
     loadContext();
