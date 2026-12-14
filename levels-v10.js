@@ -3,6 +3,7 @@
 (function(root){
 'use strict';
 const core=typeof module==='object'?require('./core.js'):root.AngelCore;
+const ev=typeof module==='object'?require('./evidence-v11.js'):root.OmniEvidence;
 const settings={'1m':5,'5m':5,'15m':4,'1h':4,'4h':3,'1d':3,'1w':2};
 const week=7*86400000;
 function boundary(now,ms){
@@ -27,12 +28,22 @@ function build(rows,tf,ms,now,tickSize=0){
   const tick=Number(tickSize)||0;
   const atr=core.wilderAtr(b,14);
   const stats={sup:{tests:0,hits:0},res:{tests:0,hits:0}};
-  const out={asOf,stats,sup:[],res:[],count:b.length};
+  const books={sup:ev.ledger(),res:ev.ledger()};
+  const out={asOf,stats,sup:[],res:[],count:b.length,books};
+  const cache=new Map();
+  const at=i=>{
+    if(!cache.has(i))cache.set(i,ev.snapshot(b,i,ms));
+    return cache.get(i);
+  };
+  const current=at(b.length-1);
+  out.regime=current?.regime;
+  out.profile=current?.vp?{poc:current.vp.poc,vah:current.vp.vah,val:current.vp.val}:null;
   for(const dir of [1,-1]){
     const key=dir===1?'l':'h',side=dir===1?'sup':'res';
     let pool=[],selected=[],pending=null;
     function settle(success){
       const z=pending.z;
+      ev.record(books[side],pending.obs,success);
       stats[side].tests++;z.tests++;
       if(success){stats[side].hits++;z.hits++;}
       pending=null;
@@ -53,6 +64,7 @@ function build(rows,tf,ms,now,tickSize=0){
            (broken(z)||(x.l<=z.p+z.half && x.h>=z.p-z.half))){
           pending={z,end:i+3,move:Math.max(0.75*atr[i-1],2*z.half)};
           if(broken(z))settle(false);
+          else pending.obs=ev.evidence(at(i),z);
         }
       }
       pool=pool.filter(z=>!broken(z));
@@ -71,7 +83,12 @@ function build(rows,tf,ms,now,tickSize=0){
       }
       selected=ranked(pool,x.c,a,i);
     }
-    out[side]=selected.map(z=>({...z,strong:z.hits>=2 && z.hits/z.tests>=0.6}));
+    out[side]=selected.map((z,k)=>{
+      const obs=ev.evidence(current,z);
+      const observed=k===0 && pending?.z===z && pending.end===b.length+2;
+      const featured=observed && ev.highlight(books[side],obs);
+      return {...z,strong:z.hits>=2 && z.hits/z.tests>=0.6,obs,observed,featured};
+    });
   }
   return out;
 }

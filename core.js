@@ -251,7 +251,8 @@ function failedBreak(b) {
 
 function frameContext(rows,step,now) {
   const b=contiguousTail(rows.filter(x=>x.ct<now),step);
-  if(b.length<50 || b.at(-1).t+step!==Math.floor(now/step)*step) return null;
+  const offset=step===7*DAY?4*DAY:0;
+  if(b.length<50 || b.at(-1).t+step!==Math.floor((now-offset)/step)*step+offset) return null;
   const fast=ema(b,20).at(-1),slow=ema(b,50).at(-1),close=b.at(-1).c;
   const dir=close>fast && fast>slow?1:close<fast && fast<slow?-1:0;
   const atr=wilderAtr(b,14), recent=atr.slice(-21,-1);
@@ -347,7 +348,7 @@ function fibAnchors(cb, len = 5) {
   }
   if (!anchor) return null;
   const at = r => anchor.up ? anchor.hi - (anchor.hi - anchor.lo) * r : anchor.lo + (anchor.hi - anchor.lo) * r;
-  return { ...anchor, g50: at(0.5), g618: at(0.618) };
+  return { ...anchor, g50: at(0.5), g618: at(0.618), g786: at(0.786) };
 }
 
 // 반등·반락 후보: 서로 다른 근거 2종류 이상이 0.3 ATR 안에서 겹치는 가격. 근거 수 우선, 같으면 가까운 쪽.

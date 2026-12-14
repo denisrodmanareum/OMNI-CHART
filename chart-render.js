@@ -8,7 +8,7 @@ function analyzeChart(now) {
   const cands = [];
   for (const lv of r.levels) cands.push({ p: lv.p, kind: "상위 레벨" });
   if (tfSec <= 86400) for (const tl of [r.trendSup, r.trendRes]) if (tl && !tl.broken) cands.push({ p: tl.at(now), kind: "장기 추세선" });
-  if (fibUseful) cands.push({ p: fib.g50, kind: "피보나치" }, { p: fib.g618, kind: "피보나치" });
+  if (fibUseful) cands.push({ p: fib.g50, kind: "피보나치" }, { p: fib.g618, kind: "피보나치" }, { p: fib.g786, kind: "피보나치" });
   for (const lv of local) if (lv.touches >= 2) cands.push({ p: lv.p, kind: "지지·저항" });
   // 후보 구간에는 화면과 무관하게 최근 200봉 매물대의 POC를 쓴다(확대·이동해도 판단이 바뀌지 않게).
   const vp = volumeProfile(cb.slice(-200));
@@ -45,7 +45,7 @@ const stSupLine = chart.addLineSeries({ ...lineOpts, color: "#35e0bd", lineWidth
 const stResLine = chart.addLineSeries({ ...lineOpts, color: "#ff7189", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed });
 const sqLine = chart.addLineSeries({ ...lineOpts, color: "#a855f7", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dotted });
 const srSeries = [0, 1, 2, 3].map(() => chart.addLineSeries({ ...lineOpts, lineWidth: 2, lastValueVisible: false }));
-const fibSeries = [0, 1].map(() => chart.addLineSeries({ ...lineOpts, color: "#f6ce7e", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, lastValueVisible: true }));
+const fibSeries = [0, 1, 2].map(() => chart.addLineSeries({ ...lineOpts, color: "#f6ce7e", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, lastValueVisible: true }));
 const bbSeries = [0, 1].map(() => chart.addLineSeries({ ...lineOpts, color: "rgba(140,174,255,.7)", lineWidth: 1 }));
 const rsiSeries = chart.addLineSeries({ ...lineOpts, priceScaleId: "rsi", color: "#c4a5ff", lineWidth: 2, priceFormat: { type: "price", precision: 1, minMove: 0.1 }, autoscaleInfoProvider: () => ({ priceRange: { minValue: 0, maxValue: 100 } }) });
 const { autoscaleInfoProvider: _fixedScale, ...subLine } = lineOpts;
@@ -275,11 +275,11 @@ function render() {
   });
   // Prior closed-bar roles remain fixed until a close beyond the band.
   const srLevels = L.sr ? local.local : [];
-  axisCandidates=[...(L.levels?[near.res,near.sup].filter(Boolean).map(lv=>({p:lv.p,title:`${lv.label} ${lv.p>=px?'저항':'지지'}`})):[]),...srLevels.map(lv=>({p:lv.p,side:lv.dir===1?'sup':'res',title:`${levelLabels[state.tf]} ${lv.dir===1?'지지':'저항'}${lv.strong?' ◆':''}`}))];
+  axisCandidates=[...(L.levels?[near.res,near.sup].filter(Boolean).map(lv=>({p:lv.p,title:`${lv.label} ${lv.p>=px?'저항':'지지'}`})):[]),...srLevels.map(lv=>({p:lv.p,side:lv.dir===1?'sup':'res',title:`${levelLabels[state.tf]} ${lv.dir===1?'지지':'저항'}${lv.featured?' ★':''}`}))];
   srSeries.forEach((s, k) => {
     const lv = srLevels[k];
     if (!lv) { s.setData([]); return; }
-    const res = lv.dir<0, strongLv = lv.strong;
+    const res = lv.dir<0, strongLv = lv.featured;
     s.applyOptions({
       color: res ? (strongLv ? "#ff7189" : "rgba(255,113,137,.7)") : (strongLv ? "#35e0bd" : "rgba(53,224,189,.7)"),
       lineWidth: strongLv ? 3 : 2, lineStyle: strongLv ? LightweightCharts.LineStyle.Solid : LightweightCharts.LineStyle.Dotted,
@@ -297,8 +297,8 @@ function render() {
   const fib = L.fib ? local.fib : null;
   fibSeries.forEach((s, k) => {
     if (!fib) { s.setData([]); return; }
-    const value = k ? fib.g618 : fib.g50;
-    s.applyOptions({ title: k ? "Fib .618" : "Fib .5" });
+    const value = [fib.g50,fib.g618,fib.g786][k];
+    s.applyOptions({ title: ["Fib .5","Fib .618","Fib .786"][k] });
     s.setData(segment(Math.max(fib.start, bars[0].t), lastT, value, value));
   });
   const z = local.zone;
