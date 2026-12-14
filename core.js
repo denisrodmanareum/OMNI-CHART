@@ -190,23 +190,101 @@ function reversalRadar(b) {
     const base={dir,level,origin:b[i].c,start:b[i].t+H4};
     const hit=b.slice(i+1).find(x=>dir*(x.c-level)>=0);
     if(hit) return {...base,confirmed:hit.t+H4};
-    const delays=[], age=last-i;
+    const delays=[], excursions=[], age=last-i;
     let count=0;
     for(let j=15;j+horizon<i;j++){
       if(first(j)!==dir) continue;
       const k=b.slice(j+1,j+1+horizon).findIndex(x=>dir*(x.c-b[j].c)>=0.75*atr[j]);
       if(k>=age || k<0){
         count++;
-        if(k>=0) delays.push(k+1);
+        if(k>=0) {
+          delays.push(k+1);
+          // Extreme reached before or during the first confirming close.
+          const extreme=Math.min(...b.slice(j,j+k+2).map(x=>dir===1?x.l:-x.h));
+          excursions.push((dir*b[j].c-extreme)/atr[j]);
+        }
       }
       j+=horizon;
     }
     delays.sort((a,b)=>a-b);
     const quantile=q=>base.start+delays[Math.floor((delays.length-1)*q)]*H4;
     const window=count>=20 && delays.length>=10 ? [quantile(.25),quantile(.75)] : null;
-    return {...base,count,hits:delays.length,window,until:base.start+horizon*H4};
+    excursions.sort((a,b)=>a-b);
+    const band=window?[.25,.75].map(q=>base.origin-dir*atr[i]*excursions[Math.floor((excursions.length-1)*q)]).sort((a,b)=>a-b):null;
+    return {...base,band:band && band[0]>0?band:null,count,hits:delays.length,window,until:base.start+horizon*H4};
   }
   return null;
+}
+
+// All inputs below are chronological and closed. CVD uses base asset units.
+function flowDelta(b) {
+  const tail=b.slice(-12);
+  if(tail.length<12 || tail.some(x=>!Number.isFinite(x.buy)||x.buy<0||x.buy>x.v)) return null;
+  const total=tail.reduce((sum,x)=>sum+x.v,0);
+  if(!(total>0)) return null;
+  const delta=tail.reduce((sum,x)=>sum+2*x.buy-x.v,0);
+  const pct=100*delta/total;
+  const move=tail.at(-1).c-tail[0].o;
+  return {delta,pct,divergence:move*delta<0};
+}
+
+function failedBreak(b) {
+  if(b.length<21) return null;
+  const x=b.at(-1), prior=b.slice(-21,-1);
+  const top=Math.max(...prior.map(y=>y.h)),bottom=Math.min(...prior.map(y=>y.l));
+  const inside=x.c>=bottom && x.c<=top;
+  // A prior close outside the old range followed by an immediate re-entry.
+  if(b.length>=22){
+    const old=b.slice(-22,-2), prev=b.at(-2);
+    const hi=Math.max(...old.map(y=>y.h)), lo=Math.min(...old.map(y=>y.l));
+    if(x.c>=lo && x.c<=hi){
+      if(prev.c>hi) return '상단 돌파 후 다음 봉 복귀';
+      if(prev.c<lo) return '하단 이탈 후 다음 봉 회복';
+    }
+  }
+  if(!inside) return null;
+  if(x.h>top && x.l<bottom) return '양방향 이탈 후 복귀';
+  if(x.h>top) return '상단 돌파 실패';
+  if(x.l<bottom) return '하단 이탈 후 회복';
+  return null;
+}
+
+function frameContext(rows,step,now) {
+  const b=contiguousTail(rows.filter(x=>x.ct<now),step);
+  if(b.length<50 || b.at(-1).t+step!==Math.floor(now/step)*step) return null;
+  const fast=ema(b,20).at(-1),slow=ema(b,50).at(-1),close=b.at(-1).c;
+  const dir=close>fast && fast>slow?1:close<fast && fast<slow?-1:0;
+  const atr=wilderAtr(b,14), recent=atr.slice(-21,-1);
+  const mean=recent.reduce((s,x)=>s+x,0)/recent.length;
+  const ratio=mean>0?atr.at(-1)/mean:1;
+  const walk=b.slice(-21);
+  const distance=walk.slice(1).reduce((s,x,i)=>s+Math.abs(x.c-walk[i].c),0);
+  const efficiency=distance?Math.abs(close-walk[0].c)/distance:0;
+  const regime=ratio>=1.4?'변동성 확대':ratio<=0.7?'변동성 수축':
+    efficiency<0.25?'횡보':dir===1?'상승 추세':dir===-1?'하락 추세':'혼조';
+  return {asOf:b.at(-1).t+step,dir,regime,flow:flowDelta(b),trap:failedBreak(b)};
+}
+
+// Count completed, non-overlapping 12h outcomes. Match EMA placement,
+// signed 3-bar move and volatility-scaled magnitude without future data.
+function analogDirections(b) {
+  const atr=wilderAtr(b,14), avg=ema(b,20), last=b.length-1;
+  if(last<23 || !(atr[last]>0)) return null;
+  function signature(i){
+    const z=(b[i].c-b[i-3].c)/atr[i];
+    return [Math.sign(b[i].c-avg[i]),Math.sign(z),Math.abs(z)>=1].join('/');
+  }
+  const key=signature(last);
+  let up=0,flat=0,down=0;
+  for(let i=19;i+3<last;i++){
+    if(!(atr[i]>0)||signature(i)!==key) continue;
+    const change=(b[i+3].c-b[i].c)/atr[i];
+    if(change>0.25) up++;
+    else if(change< -0.25) down++;
+    else flat++;
+    i+=3;
+  }
+  return {up,flat,down,count:up+flat+down};
 }
 
 function analyze(h4all, d1all, now) {
@@ -470,7 +548,7 @@ function volumeProfile(bars, rows = 48, share = 0.7) {
     poc: lo + (poc + 0.5) * step, vah: lo + (high + 1) * step, val: lo + low * step, total, max: vol[poc], bars: valid.length,
   };
 }
-const api={reversalRadar,directionSignal,wilderAtr,ema,volatilityPct,dailySignals,ichiSignals,combine,squeeze,longTrend,weekly,levelsOf,nearest,runLength,analyze,localLevels,fibAnchors,pickZone,eventBar,candleRange,candleTimeRange,tickPrecision,roundToTick,formatPrice,mergeRefreshBars,groupAxisLevels,contiguousTail,rsi,bollinger,macd,vwap,shockEvents,liveShock,SHOCK,volumeProfile};
+const api={frameContext,analogDirections,flowDelta,failedBreak,reversalRadar,directionSignal,wilderAtr,ema,volatilityPct,dailySignals,ichiSignals,combine,squeeze,longTrend,weekly,levelsOf,nearest,runLength,analyze,localLevels,fibAnchors,pickZone,eventBar,candleRange,candleTimeRange,tickPrecision,roundToTick,formatPrice,mergeRefreshBars,groupAxisLevels,contiguousTail,rsi,bollinger,macd,vwap,shockEvents,liveShock,SHOCK,volumeProfile};
 if(typeof module!=="undefined" && module.exports) module.exports=api;
 else root.AngelCore=api;
 })(typeof globalThis!=="undefined" ? globalThis : this);

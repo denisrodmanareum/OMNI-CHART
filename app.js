@@ -45,6 +45,8 @@ function updateSummary() {
   $('decisionReason').textContent=delayed?'시세·마감 데이터 갱신 대기':reason;
   $('decisionRisk').textContent=delayed?'이전 분석 참고 중':shockBanner() || '마감 기준 · '+fullKst(result.asOf)+' KST';
   if($('turnBody')) $('turnBody').hidden=delayed;
+  if($('contextBody')) $('contextBody').hidden=delayed;
+  if($('contextDelay')) $('contextDelay').hidden=!delayed;
   if($('turnDelay')) $('turnDelay').hidden=!delayed;
 }
 // ---------- 급변동 ----------
@@ -95,6 +97,89 @@ function notifyShockEvents(){
   const fresh=events.filter(e=>e.t>seen&&Date.now()-e.t<2*step);
   if(fresh.length)notify(`AngelAreum 급변동 확정 ${fresh.length}건`,fresh.map(e=>`${state.sym} ${state.tf} ${SHOCK_NAME[e.type]} ${e.mag.toFixed(1)} ATR (${sgn(e.pct)}%)`).join(' / ')+' · 마감 봉 기준 · 자동 주문 없음');
 }
+// Short frames are optional. Never delay or override the primary signal.
+const contextFrames=['5m','15m','1h','4h','1d'];
+let contextCache=null, contextRequest=null;
+function resetContext(){
+  contextRequest?.abort();
+  contextRequest=null;
+  contextCache=null;
+}
+function contextHtml(){
+  const cache=contextCache;
+  if(!cache || cache.data!==state.data) return '마감 봉 분석 중…';
+  const now=Date.now();
+  const rows=contextFrames.map(tf=>{
+    const x=cache.frames[tf],ms=TF_SEC[tf]*1000;
+    return x && x.asOf===Math.floor(now/ms)*ms?x:null;
+  });
+  const complete=rows.filter(Boolean);
+  const up=complete.filter(x=>x.dir===1).length;
+  const down=complete.filter(x=>x.dir===-1).length;
+  const summary=complete.length<5?'일부 주기 대기':up>=4?'상승 우세':down>=4?'하락 우세':
+    up && down?'주기별 방향 충돌':'혼조';
+  const opposed=rows.filter(x=>x?.flow?.divergence).length;
+  const interpretation=!complete.length?'마감 자료를 다시 조회합니다.':
+    rows[0]?.dir && rows[3]?.dir && rows[0].dir!==rows[3].dir?
+    '5분과 4시간 방향이 엇갈립니다. 단기 움직임과 중기 추세를 구분하세요.':
+    opposed>=3?'여러 주기에서 가격 변화와 순체결 방향이 반대입니다.':
+    rows[3]?.regime==='횡보'?'4시간봉은 횡보 구간입니다. EMA 정렬만으로 추세가 뚜렷하다고 보기 어렵습니다.':
+    up>=4 || down>=4?'네 주기 이상 EMA 방향이 일치합니다. 신규 전환 여부는 상단에서 확인하세요.':
+    '다섯 주기 중 네 주기 이상이 같은 방향으로 정렬되지 않았습니다.';
+  const table=rows.map((x,i)=>{
+    const label=contextFrames[i].toUpperCase();
+    if(!x) return '<tr><td>'+label+'</td><td colspan="3">마감 자료 대기</td></tr>';
+    const flow=x.flow;
+    const css=x.dir===1?'L':x.dir===-1?'S':'muted';
+    return `<tr><td>${label}</td><td class="${css}">${x.dir===1?'상승':x.dir===-1?'하락':'혼조'}</td>
+      <td>${x.regime}</td><td>${flow?sgn(flow.pct)+'%'+(flow.divergence?' *':''):'—'}</td></tr>`;
+  }).join('');
+  const warnings=rows.map((x,i)=>x?.trap?contextFrames[i].toUpperCase()+' '+x.trap:'').filter(Boolean);
+  const a=rows[3] && cache.analog;
+  const stats=!a || a.count<20?'표본 부족 · '+(a?.count??0)+'건':
+    ['상승','보합','하락'].map((label,i)=>label+' '+(100*[a.up,a.flat,a.down][i]/a.count).toFixed(1)+'%').join(' · ')+' ('+a.count+'건)';
+  const cvd=rows[3]?.flow;
+  return `<div class="row"><strong>${summary}</strong><span>상승 ${up} · 하락 ${down} / ${complete.length}개</span></div>
+    <p class="note">${interpretation}</p>
+    <table><thead><tr><th>주기</th><th>EMA</th><th>국면</th><th>체결차</th></tr></thead><tbody>${table}</tbody></table>
+    <div class="note">${cvd?'4H CVD 변화 · 12봉 '+cvd.delta.toLocaleString('ko-KR',{maximumSignificantDigits:6})+' '+escapeHtml(state.sym.replace(/USDT$/,'')):'4H 체결 자료 대기'}<br>* 가격과 체결차 방향 불일치</div>
+    ${warnings.length?'<p class="warn">'+warnings.join(' · ')+'</p>':!complete.length?'':'<p class="note">확인한 주기에서 직전 20봉 범위 이탈 후 복귀 없음</p>'}
+    <div class="row"><strong>유사 패턴 · 12시간 후</strong></div><div class="note">${stats}</div>
+    <p class="note">마감 봉 기준 · EMA 20·50 정렬과 종가로 방향을 비교합니다. 체결차는 최근 12봉 순매수 체결량 ÷ 총량입니다. 유사 사례는 4H 종가의 EMA 20 위치와 3봉 변동 방향·크기를 비교합니다. ±0.25 ATR 이내는 보합입니다. 과거 분포이며 상단 신호와 별개입니다.</p>`;
+}
+function drawContext(){
+  const el=$('contextBody');
+  if(el){const html=contextHtml();if(el._lastContext!==html){el.innerHTML=html;el._lastContext=html;}}
+}
+async function loadContext(){
+  if(!state.ready || !state.data || contextRequest || document.hidden || !navigator.onLine) return;
+  const data=state.data,now=Date.now();
+  if(contextCache?.data!==data){
+    const h4=contiguousTail(data.h4.filter(x=>x.ct<now),H4);
+    contextCache={data,frames:{},analog:AngelCore.analogDirections(h4),retry:0};
+  }
+  const cache=contextCache;
+  if(now<cache.retry) return;
+  const controller=contextRequest=new AbortController();
+  try{
+    await Promise.all(contextFrames.map(async tf=>{
+      const ms=TF_SEC[tf]*1000;
+      if(cache.frames[tf]?.asOf===Math.floor(now/ms)*ms) return;
+      try{
+        const rows=tf==='4h'?data.h4:tf==='1d'?data.d1:
+          await client.klines(data.symbol,tf,{limit:120,signal:controller.signal});
+        cache.frames[tf]=AngelCore.frameContext(rows,ms,now);
+      }catch{cache.frames[tf]=null;}
+    }));
+    if(!controller.signal.aborted && cache===contextCache && state.data===data){
+      cache.retry=now+30000;
+      drawContext();
+    }
+  }finally{
+    if(contextRequest===controller) contextRequest=null;
+  }
+}
+
 function radarHtml(r) {
   const x=r.radar;
   if(!x) return '<p class="note">후보 대기 · 3봉 동안 1 ATR 이상 이동하고 직전 12봉 저점 또는 고점에 닿으면 추적합니다.</p>';
@@ -104,9 +189,10 @@ function radarHtml(r) {
   const header=row(title,fullKst(x.start)+' 발생')+row('발생 종가',price(x.origin))+row('4H 마감 확인선',price(x.level)+(x.dir>0?' 이상':' 이하'));
   if(x.confirmed) return header+row('조건 충족',fullKst(x.confirmed)+' KST');
   const when=x.window ? [...new Set(x.window.map(t=>fullKst(t).slice(5)))].join(' ~ ') : '표본 부족 · 추정 보류';
-  return header+row('예상 시점 · KST',when)+row('유사 사례 중 충족',x.hits+' / '+x.count+'건')+
+  const range=x.band?[...new Set(x.band.map(v=>price(v)))].join(' ~ '):'추정 보류';
+  return header+row(name+' 예상 가격대',range)+row('예상 시점 · KST',when)+row('유사 사례 중 충족',x.hits+' / '+x.count+'건')+
     row('관찰 종료',fullKst(x.until)+' KST')+
-    '<p class="note">발생 종가에서 0.75 ATR 되돌린 첫 마감을 6봉 동안 추적합니다. 같은 시간까지 미충족인 과거 사례 중 이후 충족한 사례의 중앙 50% 시간대입니다. 최소 20건 중 10건 충족 시 표시하며 방향 신호와 별개입니다.</p>';
+    '<p class="note">가격대는 충족 사례의 발생~확인 봉 저점·고점을 변동성에 맞춰 환산한 중앙 50%입니다. 이미 지난 구간일 수 있습니다. 발생 종가에서 0.75 ATR 되돌린 첫 마감을 6봉 동안 추적합니다. 같은 시간까지 미충족인 과거 사례 중 이후 충족한 사례의 중앙 50% 시간대입니다. 최소 20건 중 10건 충족 시 표시하며 방향 신호와 별개입니다.</p>';
 }
 
 function renderPanel(near) {
@@ -121,6 +207,7 @@ function renderPanel(near) {
   const panelHtml=`
     <section class="card quote-card"><h3><span>${escapeHtml(state.data.symbol)}</span><span class="badge">USDT PERPETUAL</span></h3><div id="livePrice" class="big">${price(px)}</div><div class="quote-meta"><span id="quoteChange" class="muted">24h 조회 중</span><span class="badge">${state.tf.toUpperCase()} CHART</span></div><div class="note">마지막 체결가 · <span id="priceAt">${clock(state.lastTick)}</span> KST</div></section>
     <section class="card"><h3>반등·반락 예상 <span class="eyebrow">4H · KST</span></h3><div id="turnBody">${radarHtml(r)}</div><div id="turnDelay" hidden>최신 데이터 대기</div></section>
+    <section class="card"><h3>시장 흐름 <span class="eyebrow">5M — 1D</span></h3><div id="contextBody">${contextHtml()}</div><div id="contextDelay" hidden>데이터 지연 · 분석 대기</div></section>
     <section class="card"><h3>방향 분석 <button id="refreshAnalysis" class="pick" aria-label="분석 새로고침">새로고침</button></h3><div class="row"><span>일봉 / 4H 방향</span><span>${side(r.dailySide)} / ${side(r.ichiSide)}</span></div><div class="row"><span>일봉 추세 지속</span><span>${runTxt}</span></div><div class="row"><span>다음 4H 판단</span><span id="cd4">${countdown(H4)}</span></div><div class="row"><span>다음 일봉 판단</span><span id="cd1">${countdown(DAY)}</span></div><p class="note" id="analysisAt">분석 ${fullKst(state.data.receivedAt)} KST</p><p class="note">일봉은 7·30일 모멘텀, 4H는 전환선·기준선 기준입니다. 상단 신호는 최근 4H 마감에서 새 전환과 두 방향 일치가 모두 필요합니다. 차트 화살표는 주기별 전환입니다. 2 ATR이 종가의 10% 초과 시 해당 전환은 제외합니다.</p></section>
     <section class="card"><h3>선물 시장 <span class="eyebrow">DERIVATIVES</span></h3><div id="futuresContent" aria-busy="true" class="muted">마크가격 · 펀딩 · OI 조회 중…</div></section>
     ${shockCardHtml(px)}
@@ -444,6 +531,7 @@ function renderFutures() {
 }
 async function load(keepView=false) {
   if(keepView&&state.ready&&state.data?.symbol===state.sym&&state.data?.timeframe===state.tf)return refreshCurrent();
+  resetContext();
   analysisController?.abort();analysisController=null;state.refreshing=false;
   clearTimeout(reconnectTimer);clearTimeout(refreshTimer);clearTimeout(liveUiTimer);liveUiTimer=null;
   pricePollController?.abort();pricePollController=null;
@@ -466,7 +554,7 @@ async function load(keepView=false) {
     if(view&&same) chart.timeScale().setVisibleLogicalRange(view);
     else {const visible=matchMedia('(max-width:540px)').matches?70:130;chart.timeScale().setVisibleLogicalRange({from:Math.max(0,bars.length-visible),to:bars.length+8});}
     chart.priceScale('right').applyOptions({autoScale:state.auto});
-    $('chartState').hidden=true;syncControls();setMode(null);notifyNew();
+    $('chartState').hidden=true;syncControls();setMode(null);notifyNew();loadContext();
     setStatus('실시간 연결 중');
     connectLive(data);connectLiquidations();
     scheduleRefresh(H4-Date.now()%H4+5000);loadFutures();loadSentiment();
@@ -492,14 +580,14 @@ async function refreshCurrent(){
     if(!next||controller.signal.aborted||!selection.current(data))return;
     const preserve=following?null:{from:(view.from-KST)*1000,to:(view.to-KST)*1000};
     const merged=mergeRefreshBars(next.bars,bars,revision!==state.liveRevision?since:Infinity,preserve);
-    state.data=next;bars=merged;state.analysisStale=false;refreshFailures=0;if(revision===state.liveRevision){state.lastTick=next.receivedAt;state.transport='REST';}
+    resetContext();state.data=next;bars=merged;state.analysisStale=false;refreshFailures=0;if(revision===state.liveRevision){state.lastTick=next.receivedAt;state.transport='REST';}
     if(next.timeframe==='4h')next.h4=mergeRefreshBars(next.h4,merged,revision!==state.liveRevision?since:Infinity);
     if(next.timeframe==='1d')next.d1=mergeRefreshBars(next.d1,merged,revision!==state.liveRevision?since:Infinity);
     result=analyze(next.h4,next.d1,Date.now());
     candles.setData(bars.map(toCandle));volume.setData(bars.map(toVolume));applyPriceFormat(next.meta);render();
     if(following)chart.timeScale().scrollToRealTime();else chart.timeScale().setVisibleRange(view);
     if(!selection.socket||selection.socket.readyState>1)connectLive(next);
-    scheduleRefresh(H4-Date.now()%H4+5000);notifyNew();loadWatch();
+    scheduleRefresh(H4-Date.now()%H4+5000);notifyNew();loadContext();loadWatch();
     setStatus(state.transport==='WS'?'실시간':'REST 보완 · 5초 갱신',state.transport==='WS'?'live':'');
   }catch(error){
     if(controller.signal.aborted||!selection.current(data))return;
@@ -604,12 +692,23 @@ function heartbeat(){
   if(state.ready){const age=Math.floor((now-state.lastTick)/1000);$('lastTick').textContent=`마지막 수신 ${age}초 전 · ${state.transport==='WS'?'WebSocket':'REST'} · KST`;if(client.cooldownUntil>now)setStatus(`조회 제한 · ${duration(client.cooldownUntil-now)} 후 재시도`,'err');else if(age>30)setStatus('시세 지연 · 마지막 수신 확인','err');if(age>30||result?.asOf!==Math.floor(now/H4)*H4)updateSummary();if(age>60&&!state.loading&&!state.refreshing&&!state.analysisStale&&navigator.onLine&&now>=client.cooldownUntil)load(true);}
 }
 setInterval(heartbeat,1000);
+setInterval(()=>{
+  if(!state.ready || document.hidden || !navigator.onLine) return;
+  const now=Date.now();
+  if(contextFrames.some(tf=>{
+    const ms=TF_SEC[tf]*1000;
+    return contextCache?.frames[tf]?.asOf!==Math.floor(now/ms)*ms;
+  })){
+    drawContext();
+    loadContext();
+  }
+},5000);
 setInterval(pollLatestPrice,5000);
 setInterval(()=>{if(state.ready&&!document.hidden)loadFutures();},30000);
 setInterval(()=>{if(state.ready&&!document.hidden)loadSentiment();},60000);
 setInterval(()=>{if(!document.hidden)loadWatch();},60000);
 setInterval(()=>{if(!document.hidden)loadWatchPrices();},30000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(state.ready){if(Math.floor((Date.now()-5000)/H4)>Math.floor(state.data.receivedAt/H4))load(true);else pollLatestPrice();}loadWatch();loadFutures();}});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(state.ready){if(Math.floor((Date.now()-5000)/H4)>Math.floor(state.data.receivedAt/H4))load(true);else {pollLatestPrice();drawContext();loadContext();}}loadWatch();loadFutures();}});
 window.addEventListener('online',()=>{if(!state.loading)load(true);});
 window.addEventListener('offline',()=>{updateSummary();setStatus('오프라인 · 시세 감시 일시 중지','err');});
 if(typeof LightweightCharts==='undefined'){chartState('차트 라이브러리 로딩 실패','네트워크 연결을 확인한 뒤 새로고침하세요',true);}else{syncControls();load();loadWatch();loadSymbols();window.angelAreumStarted=true;}

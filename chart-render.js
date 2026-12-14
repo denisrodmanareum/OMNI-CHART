@@ -212,6 +212,9 @@ function render() {
     priceLines.push(candles.createPriceLine({ price, color, title, lineStyle: style, lineWidth: width, axisLabelVisible }));
   if (L.radar && r.radar && !r.radar.confirmed && r.asOf===Math.floor(Date.now()/H4)*H4) {
     const up=r.radar.dir===1;
+    if(r.radar.band) for(const edge of new Set(r.radar.band)){
+      addLine(edge,up?'#289d88':'#df637f',up?'4H 반등대':'4H 반락대',LightweightCharts.LineStyle.Dotted,1,false);
+    }
     addLine(r.radar.level,up?'#2dd4bf':'#fb7185',up?'4H 반등 확인':'4H 반락 확인',LightweightCharts.LineStyle.Dashed);
   }
   const px = bars.at(-1).c, near = nearest(r.levels, px), lastT = bars.at(-1).t;

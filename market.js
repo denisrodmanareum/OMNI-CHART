@@ -52,7 +52,7 @@ class MarketClient {
     if(endTime!=null) query.set('endTime',String(endTime));
     const rows = await this.json('/fapi/v1/klines?' + query, signal);
     if (!Array.isArray(rows) || !rows.length) throw new Error('선물 캔들 데이터가 없습니다');
-    const bars = rows.map(k=>({t:k[0],o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5],ct:k[6]}));
+    const bars = rows.map(k=>({t:k[0],o:+k[1],h:+k[2],l:+k[3],c:+k[4],v:+k[5],ct:k[6],buy:k[9]==null || k[9]===''?null:+k[9]}));
     if(bars.some((b,i)=>![b.t,b.o,b.h,b.l,b.c,b.v,b.ct].every(Number.isFinite) || b.l<=0 || b.v<0 || b.ct<b.t || b.h<Math.max(b.o,b.c,b.l) || b.l>Math.min(b.o,b.c) || (i>0 && b.t<=bars[i-1].t))) throw new Error('선물 캔들 무결성 오류');
     const step={'1m':60000,'5m':300000,'15m':900000,'1h':3600000,'4h':14400000,'1d':86400000,'1w':604800000}[interval];
     if(step){
@@ -130,7 +130,7 @@ class Selection {
       try {
         const message=JSON.parse(event.data), k=message.k;
         if(message.s!==data.symbol || !k || k.i!==data.timeframe) return;
-        const bar={t:k.t,o:+k.o,h:+k.h,l:+k.l,c:+k.c,v:+k.v,ct:k.T};
+        const bar={t:k.t,o:+k.o,h:+k.h,l:+k.l,c:+k.c,v:+k.v,ct:k.T,buy:k.V==null||k.V===''?null:+k.V};
         if(![bar.t,bar.o,bar.h,bar.l,bar.c,bar.v,bar.ct].every(Number.isFinite) || bar.l<=0 || bar.h<Math.max(bar.o,bar.c,bar.l) || bar.l>Math.min(bar.o,bar.c)) return;
         this.tickVersion++;
         callbacks.tick?.(bar,!!k.x);

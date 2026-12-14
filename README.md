@@ -105,3 +105,13 @@ node --test tests/*.test.cjs
 - `vendor/`: TradingView Lightweight Charts 4.2.0 (Apache-2.0). LICENSE, NOTICE 및 차트 내 TradingView 저작자 표시를 유지합니다.
 
 공식 API: [Binance USD-M Futures](https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api/Mark-Price), [Lightweight Charts 4.2](https://tradingview.github.io/lightweight-charts/docs/4.2/).
+
+### 시장 흐름과 전환대 (v8)
+
+- 5분·15분·1시간·4시간·일봉의 마감 종가와 EMA 20·50 정렬을 비교합니다. 5개 중 4개 이상이 일치할 때 우세로 표시합니다. 일부 조회가 실패하면 주기별로 대기합니다. 상단 LONG/SHORT/WAIT와 별도입니다.
+- ATR(14)이 직전 20개 ATR 평균의 1.4배 이상 또는 0.7배 이하면 확대·수축입니다. 그 외 최근 20봉 순이동 거리 / 총 이동 거리가 0.25 미만이면 횡보, 나머지는 EMA 정렬로 추세 또는 혼조를 분류합니다.
+- 12봉 CVD 변화는 바이낸스 USD-M 캔들의 2 × 테이커 매수 수량 − 전체 수량의 합입니다. 표의 체결차는 총 수량 대비 비율이며 별표는 가격과 부호가 다른 경우입니다. 특정 참여자의 신원이나 의도를 추론하지 않습니다.
+- 직전 20봉 범위를 장중 이탈하고 같은 봉 종가 또는 다음 봉 종가가 원래 범위로 복귀하면 표시합니다.
+- 4H 과거 패턴은 EMA20 위·아래, 3봉 변화 방향과 1 ATR 이상 여부로 비교합니다. 현재 봉 이전에 3봉 결과가 완성된 비중첩 표본 20개 이상에서 12시간 뒤 종가 변화를 집계합니다. 당시 ±0.25 ATR 이내는 보합입니다.
+- 전환 가격대는 기존 시간 추정과 동일한 충족 표본에서 발생 봉부터 확인 봉까지의 저점(반등) 또는 고점(반락)을 당시 ATR로 정규화해 현재 후보 발생 종가와 ATR에 적용한 25~75 분위 구간입니다. 이미 지나간 가격도 포함할 수 있습니다.
+- 위 임계값은 검증 전 기본값입니다. 수익성·미래 적중률 검증과 구분합니다. 검증 명령은 `node --test tests/*.test.cjs`입니다.
